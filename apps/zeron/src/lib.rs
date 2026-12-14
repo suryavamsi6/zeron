@@ -35,6 +35,7 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
 
 pub fn harness_from_env() -> zeron_engine::HarnessId {
     match std::env::var("ZERON_HARNESS").as_deref().map(str::trim) {
+        Ok("deepseek") => zeron_engine::HarnessId::DeepSeek,
         Ok("mock") => zeron_engine::HarnessId::Mock,
         Ok("codex") => zeron_engine::HarnessId::Codex,
         Ok("cursor") => zeron_engine::HarnessId::Cursor,

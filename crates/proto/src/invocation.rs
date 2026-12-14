@@ -274,7 +274,8 @@ mod tests {
         }
     }
 
-    const HARNESSES: [crate::HarnessId; 11] = [
+    const HARNESSES: [crate::HarnessId; 12] = [
+        crate::HarnessId::DeepSeek,
         crate::HarnessId::ClaudeCode,
         crate::HarnessId::Codex,
         crate::HarnessId::Cursor,
@@ -411,6 +412,7 @@ mod tests {
             crate::HarnessId::Hermes,
             crate::HarnessId::Pi,
             crate::HarnessId::Omp,
+            crate::HarnessId::DeepSeek,
         ] {
             let skill = skill("review", "/repo/SKILL.md");
             assert_eq!(

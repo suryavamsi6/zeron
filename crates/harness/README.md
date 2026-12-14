@@ -51,6 +51,48 @@ the running app's login-shell snapshot is not refreshed. Authentication remains 
 separate step. Hermes may additionally require its documented ACP Python extra
 for agent sessions; the Install action checks CLI detection only.
 
+## DeepSeek Harness
+
+`deepseek::DeepSeekHarness` is a first-class RPC connection to DeepSeek Harness
+(`dsh`). Rust launches a pinned Node sidecar (`shim.mjs`) that uses the official
+`@deepseek-ai/dsh-sdk-client` and `@deepseek-ai/dsh` packages; the SDK runtime
+speaks newline-delimited JSON-RPC 2.0 over stdio. The harness normalizes its
+session events into Zeron assistant text, reasoning, tool calls/results,
+subagents, usage, approvals, user questions, interruption, resume, and titles.
+
+The SDK is pinned at `0.2.2-rc.3` and requires Node 24.9 or newer. Zeron can
+install it on demand into its isolated data prefix. The installer writes the
+bundled `package.json` and `package-lock.json`, runs `npm ci --ignore-scripts`
+so the whole dependency tree is lockfile-pinned, then restores the Unix
+`spawn-helper` executable bit that node-pty's own postinstall would have
+restored. A direct manual fallback is:
+
+```sh
+export ZERON_DEEPSEEK_SDK_DIR="$HOME/.local/share/zeron/deepseek-sdk/0.2.2-rc.3"
+npm install --prefix "$ZERON_DEEPSEEK_SDK_DIR" --save-exact --ignore-scripts \
+  @deepseek-ai/dsh-sdk-client@0.2.2-rc.3 @deepseek-ai/dsh@0.2.2-rc.3
+```
+
+`ZERON_DEEPSEEK_SDK_DIR` overrides the default SDK prefix. An automatic
+install treats that directory as Zeron-managed and refuses to overwrite a
+pre-existing project there; use an empty directory (or one already containing
+a complete SDK install). Runs forward only
+`DEEPSEEK_API_KEY`, optional `DEEPSEEK_BASE_URL`, host-selected MCP servers,
+per-run Zeron tool credentials, and explicitly trusted Git configuration; the
+child environment otherwise stays scrubbed. Zeron access modes are enforced by
+the injected `policy.mjs`: Supervised asks for edits and commands, Auto-accept
+edits asks only for commands, and Full access allows them. Plan mode is entered
+through dsh's `/plan` command. Steering is turn-boundary because the SDK
+protocol has no mid-turn cancel-and-continue operation.
+
+With the pinned SDK installed, the sidecar's loopback runtime and protocol
+suite runs as:
+
+```sh
+ZERON_DEEPSEEK_SDK_DIR="$ZERON_DEEPSEEK_SDK_DIR" \
+  node --test crates/harness/tests/deepseek_sdk.test.mjs
+```
+
 ## Muse Code
 
 `muse::MuseHarness` drives `muse serve` over the Muse Session Protocol (MSP):
