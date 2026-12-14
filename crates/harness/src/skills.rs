@@ -136,7 +136,10 @@ fn discover_at(harness: HarnessId, cwd: &Path, home: &Path) -> Result<Vec<Skill>
         .map(|dir| (home.join(dir), String::new()))
         .collect();
     match harness {
-        HarnessId::DeepSeek => roots.push((crate::deepseek::data_root().join("deepseek/skills"), String::new())),
+        HarnessId::DeepSeek => {
+            // Scan the same custom DSH home used by the SDK process.
+            roots.push((crate::deepseek::configured_home().join("skills"), String::new()));
+        }
         HarnessId::Antigravity => {
             roots.extend(
                 crate::acp::antigravity_skill_dirs()

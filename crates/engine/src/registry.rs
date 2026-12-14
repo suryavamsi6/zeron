@@ -1110,7 +1110,7 @@ fn full_registry() -> HarnessRegistry {
             name: "DeepSeek Harness".into(),
             supports_steering: true,
             steering_mode: SteeringMode::TurnBoundary,
-            reasoning_levels: vec![ReasoningLevel::Low, ReasoningLevel::High, ReasoningLevel::Max],
+            reasoning_levels: zeron_harness::deepseek::EFFORTS.to_vec(),
             installed: true,
             can_install: true,
             enabled: None,

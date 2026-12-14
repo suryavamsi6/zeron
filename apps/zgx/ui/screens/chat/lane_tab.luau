@@ -653,6 +653,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local s = session:get()
 			return s ~= nil and (s.state == "missing" or s.state == "offline")
 		end,
+		draft_tool = if completions then completions.draft_tool(editing) else nil,
 		mentions = if completions then completions.lists else nil,
 		on_mention = if completions then completions.on_mention else nil,
 		mention_empty = if completions then completions.empty else nil,

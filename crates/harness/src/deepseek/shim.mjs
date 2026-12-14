@@ -34,6 +34,7 @@ let closing;
 let notifications;
 let notificationTask;
 let stopped = false;
+let armedGoal = false;
 const secrets = new Set();
 
 function send(frame) {
@@ -85,11 +86,12 @@ async function start(config) {
   // The store is the authority once it is shared; a fenced run has only the
   // environment to read its key from.
   if (!shared && provider === 'deepseek-official' && !process.env.DEEPSEEK_API_KEY?.trim()) throw new Error('Set DEEPSEEK_API_KEY before starting DeepSeek Harness');
-  // Every level the pinned DSH names, not only the official route's three: a
-  // gateway model's catalog says which it accepts (the picker offers that
-  // intersection), and DSH itself refuses one the model lacks. Refusing the
-  // rest here made a Mistral model's own default (`medium`) a run failure.
-  if (config.reasoningEffort && !['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(config.reasoningEffort)) throw new Error('Unsupported DeepSeek reasoning effort');
+  // The official adapter and host-selected gateway routes use different
+  // effort vocabularies. Keep the gateway's model validation authoritative.
+  const efforts = provider === 'deepseek-official'
+    ? ['off', 'low', 'high', 'max']
+    : ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  if (config.reasoningEffort && !efforts.includes(config.reasoningEffort)) throw new Error('Unsupported DeepSeek reasoning effort');
   if (config.maxTokens !== undefined && (!Number.isSafeInteger(config.maxTokens) || config.maxTokens <= 0)) throw new Error('Invalid maxTokens');
   const require = createRequire(join(sdkRoot, 'package.json'));
   for (const name of ['dsh-sdk-client', 'dsh', 'dsh-sdk-protocol']) {
@@ -216,7 +218,17 @@ async function start(config) {
   session = config.resume ? await resume(config.sessionId) : harness.session(config.sessionId);
   notifications = harness.client.subscribeSessionTree(session.id);
   notificationTask = (async () => {
-    for await (const notification of notifications) send({ type: 'notification', ...notification });
+    for await (const notification of notifications) {
+      const { method, params } = notification;
+      if (method === 'session.event' && params.sessionId === session.id && params.event?.type === 'goal/change') {
+        // Only a create or resume in this process arms continuation. A restored
+        // active goal is disarmed, and a child's goal is not the root's.
+        const change = params.event.data;
+        if (change?.goal?.phase !== 'active') armedGoal = false;
+        else if (change.operation === 'create' || change.operation === 'resume') armedGoal = true;
+      }
+      send({ type: 'notification', ...notification });
+    }
   })();
   void notificationTask.catch(error => { if (!stopped) void fail(error); });
   // `sdk-minimal` carries no commands service or permission presets, so a
@@ -299,10 +311,23 @@ async function prompt(command) {
   send({ type: 'done', sessionId: session.id, finishReason: result.finishReason, finalResponse: result.finalResponse });
 }
 
-async function close() {
+async function close(pauseGoal = false) {
   closing ??= (async () => {
     stopped = true;
     for (const finish of requests.values()) finish({ cancelled: true });
+    // /goal waits through every automatic round. On an explicit interrupt,
+    // pause alongside that query rather than queueing behind it. A failing or
+    // stalled runtime must never prevent Stop from closing the process.
+    if (pauseGoal && armedGoal) {
+      let timer;
+      try {
+        await Promise.race([
+          session.run('/goal pause'),
+          new Promise(resolve => { timer = setTimeout(resolve, 1000); }),
+        ]);
+      } catch { /* shutdown still disarms continuation */ }
+      finally { clearTimeout(timer); }
+    }
     notifications?.close();
     await notificationTask?.catch(() => {});
     if (harness) await harness.close();
@@ -325,7 +350,7 @@ lines.on('line', line => {
     if (command.type === 'answer') {
       requests.get(command.id)?.(command.result ?? { cancelled: true });
     } else if (command.type === 'stop') {
-      void close().then(() => { send({ type: 'stopped' }); process.exit(0); }, fail);
+      void close(command.pauseGoal === true).then(() => { send({ type: 'stopped' }); process.exit(0); }, fail);
     } else if (command.type === 'start') {
       if (startup) throw new Error('DeepSeek runtime was already started');
       launch = command;

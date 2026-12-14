@@ -3180,6 +3180,15 @@
     "chat_links": {
       "untitled": "Untitled chat"
     },
+    "deepseek_goals": {
+      "label": "DeepSeek goals",
+      "status": "Show goal status",
+      "create": "Start a goal…",
+      "edit": "Edit objective…",
+      "pause": "Pause goal",
+      "resume": "Resume goal",
+      "clear": "Clear goal"
+    },
     "invocations": {
       "couldnt_list": "Commands couldn't be listed"
     },

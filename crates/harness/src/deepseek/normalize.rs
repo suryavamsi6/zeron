@@ -1,13 +1,17 @@
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+mod subagent_tests;
+mod subagents;
+
+use std::collections::HashMap;
 
 use serde_json::Value;
-use zeron_proto::{AgentEvent, DoneStatus, TodoItem, TodoStatus, ToolCall};
+use zeron_proto::{AgentEvent, TodoItem, TodoStatus, ToolCall};
 
 use crate::HarnessError;
 
 pub(super) struct Normalizer {
     session: String,
-    children: HashSet<String>,
+    children: subagents::Subagents,
     sequences: HashMap<String, u64>,
     pub error: Option<String>,
 }
@@ -16,7 +20,7 @@ impl Normalizer {
     pub(super) fn new(session: String) -> Self {
         Self {
             session,
-            children: HashSet::new(),
+            children: subagents::Subagents::default(),
             sequences: HashMap::new(),
             error: None,
         }
@@ -28,40 +32,12 @@ impl Normalizer {
         if method == "subagent.started" {
             let parent = required(params, "parentSessionId")?;
             let child = required(params, "childSessionId")?;
-            if parent != self.session && !self.children.contains(parent) {
-                return Ok(vec![]);
-            }
-            if !self.children.insert(child.into()) {
-                return Ok(vec![]);
-            }
-            return Ok(vec![AgentEvent::ToolCall {
-                id: child.into(),
-                call: ToolCall::Unknown {
-                    name: "Agent".into(),
-                    input: None,
-                },
-            }]);
+            self.children.started(&self.session, parent, child);
+            return Ok(vec![]);
         }
         if method == "subagent.finished" {
             let child = required(params, "childSessionId")?;
-            if !self.children.contains(child) {
-                return Ok(vec![]);
-            }
-            let status = if params["status"] == "ok" {
-                DoneStatus::Completed
-            } else {
-                DoneStatus::Errored
-            };
-            return Ok(vec![AgentEvent::Subagent {
-                parent_tool_use_id: child.into(),
-                event: Box::new(AgentEvent::Done {
-                    status,
-                    result: None,
-                    error: (status == DoneStatus::Errored)
-                        .then(|| "DeepSeek subagent failed".into()),
-                    session_id: Some(child.into()),
-                }),
-            }]);
+            return Ok(self.children.finished(child, params));
         }
         if method != "session.event" {
             return Ok(vec![]);
@@ -79,7 +55,13 @@ impl Normalizer {
         }
         let data = &event["data"];
         let mut result = Vec::new();
-        match required(event, "type")? {
+        let kind = required(event, "type")?;
+        if kind == "turn/end" && session == self.session {
+            self.children.end_turn();
+        }
+        match kind {
+            "subagent/descriptor" => self.children.descriptor(session, data),
+            "subagent/catalog" => return Ok(self.children.catalog(session, data)),
             "assistant/message" => {
                 let mut recorded = false;
                 if let Some(stream) = data["stream"].as_array() {
@@ -242,11 +224,18 @@ impl Normalizer {
                         input: Some(input),
                     },
                 };
-                result.push(AgentEvent::ToolCall { id, call });
+                if session == self.session && matches!(name, "subagent" | "subagent_fork") {
+                    self.children.launch(id, call);
+                } else {
+                    result.push(AgentEvent::ToolCall { id, call });
+                }
             }
             "tool/result" => {
                 let message = &data["message"];
                 let id = required(message, "toolCallId")?.to_owned();
+                if session == self.session && self.children.launch_result(&id, data, &mut result) {
+                    return Ok(vec![]);
+                }
                 let output: String = message["content"]
                     .as_array()
                     .map(|blocks| {
@@ -281,26 +270,12 @@ impl Normalizer {
                 result.push(AgentEvent::Error { message: error });
             }
             "user/message" if session != self.session => {
-                if let Some(blocks) = data["content"].as_array() {
-                    result.push(AgentEvent::UserMessage {
-                        text: blocks
-                            .iter()
-                            .filter_map(|b| b["text"].as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    });
-                }
+                result.extend(subagents::message(data));
             }
             _ => {}
         }
         if session != self.session {
-            result = result
-                .into_iter()
-                .map(|event| AgentEvent::Subagent {
-                    parent_tool_use_id: session.into(),
-                    event: Box::new(event),
-                })
-                .collect();
+            return Ok(self.children.route(session, result));
         }
         Ok(result)
     }

@@ -37,7 +37,8 @@ const POLICY: &str = include_str!("policy.mjs");
 const ENVIRONMENT: &str = include_str!("environment.mjs");
 pub(crate) const PACKAGE_JSON: &str = include_str!("package.json");
 pub(crate) const PACKAGE_LOCK_JSON: &str = include_str!("package-lock.json");
-const EFFORTS: &[ReasoningLevel] = &[
+pub const EFFORTS: &[ReasoningLevel] = &[
+    ReasoningLevel::Minimal,
     ReasoningLevel::Low,
     ReasoningLevel::High,
     ReasoningLevel::Max,
@@ -76,6 +77,10 @@ pub(crate) fn data_root() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::executable::home_or_current_dir().join(".local/share"))
         .join("zeron")
+}
+
+pub(crate) fn configured_home() -> PathBuf {
+    configured_path("ZERON_DEEPSEEK_HOME", data_root().join("deepseek"))
 }
 
 fn configured_path(name: &str, fallback: PathBuf) -> PathBuf {
@@ -152,7 +157,7 @@ impl DeepSeekHarness {
                 "ZERON_DEEPSEEK_SDK_DIR",
                 data_root().join("deepseek-sdk").join(SDK_VERSION),
             ),
-            home: configured_path("ZERON_DEEPSEEK_HOME", data_root().join("deepseek")),
+            home: configured_home(),
             #[cfg(test)]
             test_runtime: None,
         }
@@ -316,21 +321,24 @@ fn configuration(request: &RunRequest, home: &Path, session: &str) -> Result<Val
             "Invalid DeepSeek session identity".into(),
         ));
     }
-    // Every level DSH's `reasoningEffort` names: a model's catalog says which
-    // of them it accepts (`thinkingLevelMap`), and the picker offers that
-    // intersection, so refusing one here would hide a level the model has.
+    // The pinned official adapter calls its lowest setting "off". Zeron's
+    // pickers use Minimal for that slot. Host-selected gateway routes retain
+    // their own effort names and validation.
+    let official = provider == DEFAULT_PROVIDER;
     let effort = match request.reasoning {
         None => None,
-        Some(ReasoningLevel::Minimal) => Some("minimal"),
+        Some(ReasoningLevel::Minimal) => Some(if official { "off" } else { "minimal" }),
         Some(ReasoningLevel::Low) => Some("low"),
-        Some(ReasoningLevel::Medium) => Some("medium"),
+        Some(ReasoningLevel::Medium) if !official => Some("medium"),
         Some(ReasoningLevel::High) => Some("high"),
-        Some(ReasoningLevel::XHigh) => Some("xhigh"),
+        Some(ReasoningLevel::XHigh) if !official => Some("xhigh"),
         Some(ReasoningLevel::Max) => Some("max"),
         _ => {
-            return Err(HarnessError::Protocol(
-                "DeepSeek supports minimal, low, medium, high, xhigh, and max reasoning".into(),
-            ));
+            return Err(HarnessError::Protocol(if official {
+                "Official DeepSeek models support minimal (off), low, high, and max reasoning".into()
+            } else {
+                "DeepSeek gateway routes support minimal, low, medium, high, xhigh, and max reasoning".into()
+            }));
         }
     };
     if request
@@ -680,7 +688,7 @@ async fn run_child(
         loop {
             tokio::select! {
                 _ = controls.interrupt.cancelled() => {
-                    let _ = write(&mut stdin, json!({"type":"stop"})).await;
+                    let _ = write(&mut stdin, json!({"type":"stop","pauseGoal":active})).await;
                     let _ = tokio::time::timeout(Duration::from_secs(16), child.wait()).await;
                     if active { let _ = tx.send(Ok(AgentEvent::Done { status: DoneStatus::Interrupted, result: None, error: None, session_id: Some(session.into()) })).await; }
                     break;
@@ -885,11 +893,9 @@ mod tests {
         assert!(configuration(&request, dir.path(), "session").is_err());
         request.model = None;
         for (level, wire) in [
-            (ReasoningLevel::Minimal, "minimal"),
+            (ReasoningLevel::Minimal, "off"),
             (ReasoningLevel::Low, "low"),
-            (ReasoningLevel::Medium, "medium"),
             (ReasoningLevel::High, "high"),
-            (ReasoningLevel::XHigh, "xhigh"),
             (ReasoningLevel::Max, "max"),
         ] {
             request.reasoning = Some(level);
@@ -899,6 +905,8 @@ mod tests {
             );
         }
         for level in [
+            ReasoningLevel::Medium,
+            ReasoningLevel::XHigh,
             ReasoningLevel::Ultra,
             ReasoningLevel::Persistent,
             ReasoningLevel::Ultracode,
@@ -926,6 +934,17 @@ mod tests {
         let config = configuration(&request, dir.path(), "session").unwrap();
         assert_eq!(config["provider"], "opencode-go");
         assert_eq!(config["model"], "deepseek-v4.1-flash");
+        for (level, wire) in [
+            (ReasoningLevel::Minimal, "minimal"),
+            (ReasoningLevel::Medium, "medium"),
+            (ReasoningLevel::XHigh, "xhigh"),
+        ] {
+            request.reasoning = Some(level);
+            assert_eq!(
+                configuration(&request, dir.path(), "session").unwrap()["reasoningEffort"],
+                wire
+            );
+        }
         for bad in ["", "OpenCode Go", "../escape", "-leading", "a/b"] {
             request
                 .env

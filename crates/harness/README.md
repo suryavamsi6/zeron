@@ -81,7 +81,10 @@ a complete SDK install). Runs forward only
 per-run Zeron tool credentials, and explicitly trusted Git configuration; the
 child environment otherwise stays scrubbed. Zeron access modes are enforced by
 the injected `policy.mjs`: Supervised asks for edits and commands, Auto-accept
-edits asks only for commands, and Full access allows them. Plan mode is entered
+edits asks only for commands, and Full access allows them. The pinned official
+models offer Minimal (DeepSeek's Off), Low, High, and Max reasoning. The
+skill picker reads the configured `ZERON_DEEPSEEK_HOME` used by the runtime.
+Plan mode is entered
 through dsh's `/plan` command. Steering is turn-boundary because the SDK
 protocol has no mid-turn cancel-and-continue operation.
 

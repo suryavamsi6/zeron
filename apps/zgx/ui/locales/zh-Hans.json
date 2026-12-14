@@ -3180,6 +3180,15 @@
     "chat_links": {
       "untitled": "未命名对话"
     },
+    "deepseek_goals": {
+      "label": "DeepSeek 目标",
+      "status": "查看目标状态",
+      "create": "开始新目标…",
+      "edit": "编辑目标…",
+      "pause": "暂停目标",
+      "resume": "继续目标",
+      "clear": "清除目标"
+    },
     "invocations": {
       "couldnt_list": "无法列出命令"
     },
