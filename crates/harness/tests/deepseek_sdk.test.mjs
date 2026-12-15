@@ -106,6 +106,7 @@ async function runtime(t, options = {}) {
     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
     ...(options.plan === true ? { plan: true } : {}),
     ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+    ...(options.webSearch !== undefined ? { webSearch: options.webSearch } : {}),
     ...(options.title ? { title: true, systemPrompt: options.systemPrompt } : {}) });
   if (options.catalogOnly || options.launch?.commandsOnly) child.stdin.end();
   return { home, send, next, frames, seen, exited };
@@ -211,6 +212,24 @@ test('actual SDK and runtime complete a turn through a loopback-only mock model'
   assert.equal(requests[0].key, 'synthetic-not-live');
   peer.send({ type: 'stop' });
   await peer.next('stopped');
+});
+
+test('the Web search switch removes only web_search from a resumed SDK session', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'zeron-deepseek-search-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { requests, baseURL } = await mockModel(t);
+  for (const [index, webSearch] of [undefined, false, true].entries()) {
+    const peer = await runtime(t, { home, realRuntime: true, baseURL, resume: index > 0, webSearch });
+    await peer.next('ready');
+    peer.send({ type: 'prompt', prompt: 'Describe the available tools' });
+    assert.equal((await peer.next('done')).finalResponse, 'SDK_RUNTIME_OK');
+    const tools = requests.at(-1).input.tools.map(tool => tool.name);
+    assert.equal(tools.includes('web_search'), webSearch !== false);
+    assert.equal(tools.includes('web_fetch'), true);
+    peer.send({ type: 'stop' });
+    await peer.next('stopped');
+    assert.equal((await peer.exited).code, 0);
+  }
 });
 
 test('the official route sends reasoning off as disabled thinking', async t => {
