@@ -889,6 +889,9 @@ impl Agents {
         {
             return Err(Refused::new(reason::BAD_CALL, "A plugin changes a chat's model on its own provider only"));
         }
+        if args.get("options").and_then(Json::as_object).is_some_and(|options| options.contains_key("agentTeams")) {
+            return Err(Refused::new(reason::BAD_CALL, "Only the person can change native DeepSeek Agent Teams mode"));
+        }
         let models = self.read_models(config.harness).await?;
         let model_id = args
             .get("model")

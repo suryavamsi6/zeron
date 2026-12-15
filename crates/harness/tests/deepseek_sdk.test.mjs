@@ -85,9 +85,15 @@ async function runtime(t, options = {}) {
       check();
     });
   }
+  let tearingDown = false;
+  child.stdin.on('error', error => {
+    if (!tearingDown || error.code !== 'EPIPE') throw error;
+  });
   const send = command => child.stdin.write(`${JSON.stringify(command)}\n`);
   t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) send({ type: 'stop' });
+    tearingDown = true;
+    if (child.exitCode === null && child.signalCode === null && child.stdin.writable
+        && !child.stdin.writableEnded) send({ type: 'stop' });
     const deadline = setTimeout(() => child.kill('SIGKILL'), 2000);
     await exited;
     clearTimeout(deadline);

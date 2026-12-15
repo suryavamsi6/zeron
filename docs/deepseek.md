@@ -49,7 +49,7 @@ or second login in Zeron. Zeron's normal tool approvals still apply.
 
 | Surface | DeepSeek Harness behavior in Zeron |
 | --- | --- |
-| Model and effort | The pinned official adapter offers Flash and V4 Pro. Minimal maps to DeepSeek's Off; Low, High, and Max are native efforts. Host-configured gateway routes retain their own model and effort validation. |
+| Model and effort | The pinned official adapter offers Flash and V4 Pro. Minimal maps to DeepSeek's Off; Low, High, and Max are native efforts. Host-configured gateway routes retain their own model and effort validation. Shared routes show recognized effort levels when the provider declares them. The model picker offers provider default or a per-response output cap (2,048 to 32,768 tokens). |
 | Composer and skills | Project skills and the configured DSH home's skills are discoverable. Flash accepts supported image attachments; V4 Pro is text-only in the pinned SDK. |
 | Streaming and tools | Text, reasoning, tool activity, and known token usage pass through Zeron. Applied tool diffs use the native diff view for the first hunk, with bounded text for additional hunks. Supported local raster attachments appear as previews; missing, corrupt, offloaded or oversized objects preserve the text result. |
 | Plan, approvals, and questions | Plan comes from the Zeron control at run start. Permissions stay under Zeron's access policy. A declined or dismissed approval does not grant a tool call. |

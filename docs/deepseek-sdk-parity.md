@@ -42,8 +42,8 @@ exact request; only an explicit approval grants access.
   don't replace child-stop with parent shutdown. Don't apply the same
   assumptions to external providers and finished children.
 - **Agent Teams:** A separate opt-in capability: the SDK base already has the
-  team service, task tools and projection. A first-class UI needs a per-chat
-  root toggle and a task board that replays saved state. Do not conflate Teams,
+  team service, task tools and projection. The desktop model menu offers a per-chat root toggle, and the Chat Lanes
+  board displays the current saved tasks. Do not conflate Teams,
   individual workers or Zeron Captains.
 - **Creator, plugin tooling and scheduling:** Runtime composition is not
   authorization to install code, surface other chats' schedule tasks, or
