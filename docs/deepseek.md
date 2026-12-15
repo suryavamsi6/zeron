@@ -57,6 +57,25 @@ or second login in Zeron. Zeron's normal tool approvals still apply.
 | Sessions and MCP | Resume a saved Zeron chat using its SDK session identity. Zeron mounts host-selected MCP tools. This is not a general import of unrelated DSH web sessions or plugins. |
 | Subagents | In-process children appear as named, reopenable transcripts, with nested parent paths. Open a live controllable child to send a message or stop that child without stopping its parent. The controls are backed by a private host-side adapter to DSH's native child service, not a public SDK command. Finished, foreign or unsupported workers do not get controls. |
 
+## Agent Teams
+
+In a DeepSeek chat, open the model menu and choose **Agent Teams (next
+message)**. **On** unlocks the SDK's shared team task tools on the next send;
+**Off** hides them without deleting tasks or stopping subagents. **Use saved
+mode** preserves the SDK session's own selection; new sessions start off.
+Choosing a mode doesn't run the model or start workers. Ask the agent to
+divide work among teammates and record it on the board. Zeron still applies
+the chat's normal approval and workspace policy to tool calls.
+
+Open **Chat Lanes** to see the read-only team board for the current Zeron
+runtime. It shows task status, owner, blockers, and overlapping-work
+warnings. **Refresh tasks** reads the latest snapshot without prompting the
+model. If the runtime has been retired or the device is offline, send
+another message after reconnecting; the board is stored by the SDK, not
+synced separately by Zeron. Agent Teams share the checkout; path warnings
+are not file locks. This does not enable plugin self-install or add a
+scheduler.
+
 ## Native goals
 
 In a blank, idle DeepSeek chat, open the flag menu to stage **Goal status**,

@@ -991,6 +991,13 @@ impl SessionsEngine {
         }
     }
 
+    pub fn native_team_board(&self, chat_id: &str) -> Option<zeron_harness::NativeTeamBoard> {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .filter(|h| !h.retiring.load(std::sync::atomic::Ordering::Acquire))
+            .and_then(|h| h.turn.team_board())
+    }
+
     pub async fn control_native_child(
         &self,
         chat_id: &str,

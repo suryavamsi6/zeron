@@ -37,6 +37,7 @@ pub const DEFAULT_PROVIDER: &str = "deepseek-official";
 const SHIM: &str = include_str!("shim.mjs");
 const CONTROL: &str = include_str!("control.mjs");
 const CHILD_CONTROL: &str = include_str!("child_control.mjs");
+const TEAM_CONTROL: &str = include_str!("team_control.mjs");
 const POLICY: &str = include_str!("policy.mjs");
 const ENVIRONMENT: &str = include_str!("environment.mjs");
 pub(crate) const PACKAGE_JSON: &str = include_str!("package.json");
@@ -374,6 +375,12 @@ fn configuration(request: &RunRequest, home: &Path, session: &str) -> Result<Val
         config["maxTokens"] = max_tokens.into();
     }
     config["webSearch"] = options.web_search.into();
+    if !request.disable_native_subagents {
+        config["teamControlSource"] = TEAM_CONTROL.into();
+        if let Some(enabled) = options.agent_teams {
+            config["agentTeams"] = enabled.into();
+        }
+    }
     if let Some(instructions) = options.system_prompt {
         config["systemPrompt"] = instructions.into();
     }
@@ -726,6 +733,14 @@ async fn run_child(
                                     _ => {}
                                 }
                                 let _ = tx.send(Ok(event)).await;
+                            }
+                        }
+                        Some("teamBoard") => {
+                            // Volatile local view: never add task data to transcript/sync logs.
+                            if let Ok(board) = serde_json::from_value::<crate::NativeTeamBoard>(frame["board"].clone())
+                                && board.session_id == session
+                            {
+                                controls.turn.publish_team_board(board);
                             }
                         }
                         Some("childControlResult") => {

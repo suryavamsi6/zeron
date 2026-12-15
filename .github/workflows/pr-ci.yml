@@ -56,7 +56,7 @@ jobs:
           desktop_crates=(crates ':!crates/mobile' ':!crates/mobile-bindgen')
           scope ci-scripts scripts/ci scripts/tests .github/workflows
           scope engine "${rust_paths[@]}" scripts/ci/apt-install.sh scripts/ci/test-core.sh scripts/ci/nextest.toml scripts/ci/install-nextest.sh .github/actions/linux-ci .github/actions/setup-sccache
-          scope deepseek crates/harness/src/deepseek crates/harness/tests/deepseek_sdk.test.mjs crates/harness/tests/fixtures/deepseek-runtime.mjs
+          scope deepseek crates/harness/src/deepseek crates/harness/tests/deepseek_sdk.test.mjs crates/harness/tests/deepseek_team.test.mjs crates/harness/tests/fixtures/deepseek-runtime.mjs crates/harness/tests/fixtures/deepseek-team.mjs
           scope desktop "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zgx scripts/ci/apt-install.sh scripts/ci/fetch-zgx-cli.sh .github/actions/setup-sccache
           windows_package_paths=(dist/windows scripts/package-windows.ps1 scripts/test-windows-installer.ps1)
           scope native "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zeron \
@@ -99,7 +99,7 @@ jobs:
           cp crates/harness/src/deepseek/package{,-lock}.json "$sdk/"
           npm ci --prefix "$sdk" --ignore-scripts --no-audit --no-fund
           env -i PATH="$PATH" HOME="$sdk" ZERON_DEEPSEEK_SDK_DIR="$sdk" \
-            node --test crates/harness/tests/deepseek_sdk.test.mjs
+            node --test crates/harness/tests/deepseek_sdk.test.mjs crates/harness/tests/deepseek_team.test.mjs
       - uses: ./.github/actions/linux-ci
         if: needs.scope.outputs.engine == 'true'
         with:
@@ -197,6 +197,7 @@ jobs:
           log="$RUNNER_TEMP/zgx-ui.log"
           for scenario in \
             "DeepSeek goal" \
+            "DeepSeek Agent Teams" \
             "Stop interrupts the running turn" \
             "@ lists the session's files" \
             "a file picked goes as its mention" \

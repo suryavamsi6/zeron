@@ -151,6 +151,7 @@ pub mod methods {
     pub const DELETE_PROJECT_ACTION: &str = "DeleteProjectAction";
     pub const RUN_PROJECT_ACTION: &str = "RunProjectAction";
     pub const CONTROL_NATIVE_CHILD: &str = "ControlNativeChild";
+    pub const READ_NATIVE_TEAM_BOARD: &str = "ReadNativeTeamBoard";
     pub const STOP_BACKGROUND_TASK: &str = "StopBackgroundTask";
     pub const READ_BACKGROUND_TASK_OUTPUT: &str = "ReadBackgroundTaskOutput";
     pub const AWAIT_BACKGROUND: &str = "AwaitBackground";

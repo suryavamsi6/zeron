@@ -958,3 +958,45 @@ test('direct child steering and stopping use the native agent without stopping t
   peer.send({ type:'childControl', id:'stop-finished', childSessionId, action:'interrupt' });
   assert.match((await peer.next('childControlResult')).error, /no longer controllable|already finished/);
 });
+
+test('real DeepSeek Team mode config and read-only board survive resume; Off keeps saved tasks', async t => {
+  const teamControlSource = await readFile(resolve(here, '../src/deepseek/team_control.mjs'), 'utf8');
+  const { requests, baseURL } = await mockModel(t, {
+    toolCalls: [{ name: 'team_task_create', input: { subject: 'Verify tests', description: 'Review the test results' } }],
+  });
+  async function launch(selected, home) {
+    const peer = await runtime(t, { realRuntime: true, nativeControl: true, baseURL, home, resume: home !== undefined,
+      launch: { teamControlSource, ...(selected === undefined ? {} : { agentTeams: selected }) } });
+    await peer.next('ready');
+    const { board } = await peer.next('teamBoard');
+    return { peer, board };
+  }
+  async function stop(peer) {
+    peer.send({ type: 'stop' });
+    await peer.next('stopped');
+    assert.equal((await peer.exited).code, 0);
+  }
+  const first = await launch(true);
+  assert.equal(first.board.enabled, true);
+  assert.deepEqual(first.board.tasks, []);
+  first.peer.send({ type: 'prompt', prompt: 'Create a task for verifying tests' });
+  const approval = await first.peer.next('request');
+  assert.equal(approval.params.toolName, 'team_task_create');
+  first.peer.send({ type: 'answer', id: approval.id, result: { outcome: 'allowed-once' } });
+  const created = await first.peer.next('teamBoard');
+  assert.equal(created.board.tasks[0].subject, 'Verify tests');
+  await first.peer.next('done');
+  assert.ok(requests[0].input.tools.some(t => t.name === 'team_task_create'));
+  await stop(first.peer);
+  const restored = await launch(undefined, first.peer.home);
+  assert.equal(restored.board.enabled, true);
+  assert.deepEqual(restored.board.tasks, created.board.tasks);
+  await stop(restored.peer);
+  const disabled = await launch(false, first.peer.home);
+  assert.equal(disabled.board.enabled, false);
+  assert.deepEqual(disabled.board.tasks, created.board.tasks);
+  disabled.peer.send({ type: 'prompt', prompt: 'Return the mock marker' });
+  await disabled.peer.next('done');
+  assert.ok(!requests.at(-1).input.tools.some(t => t.name.startsWith('team_task_')));
+  await stop(disabled.peer);
+});

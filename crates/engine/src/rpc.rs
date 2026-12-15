@@ -2585,6 +2585,7 @@ fn forwardable(method: &str) -> bool {
             | methods::DELETE_PROJECT_ACTION
             | methods::RUN_PROJECT_ACTION
             | methods::CONTROL_NATIVE_CHILD
+            | methods::READ_NATIVE_TEAM_BOARD
             | methods::STOP_BACKGROUND_TASK
             | methods::READ_BACKGROUND_TASK_OUTPUT
             | methods::STOP_WAITING
@@ -4071,6 +4072,13 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "removed": removed }))
+            }
+            methods::READ_NATIVE_TEAM_BOARD => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params { chat_id: String }
+                let p: Params = parse_params(params)?;
+                RpcReply::value(&self.sessions.native_team_board(&p.chat_id))
             }
             methods::CONTROL_NATIVE_CHILD => {
                 let p: ControlNativeChildParams = parse_params(params)?;

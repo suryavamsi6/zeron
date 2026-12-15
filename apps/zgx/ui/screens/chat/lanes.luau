@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local locale = require("@ds/locale")
 local SessionLanes = require("@ds/session_lanes")
+local TeamBoard = require("@app/screens/chat/team_board")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/chat/store")
@@ -354,6 +355,12 @@ function M.Card(): Node
 	end
 	return SessionLanes {
 		session = session,
+		team_board = ui.presence(function(): string
+			local s = store.session:get()
+			return if s and s.id == session() and s.harness == "deepseek" then s.id else ""
+		end, function(id: string): Node
+			return if id == "" then ui.column {} else TeamBoard { session = id }
+		end),
 		side = function(): { any }
 			return M.side(session())
 		end,

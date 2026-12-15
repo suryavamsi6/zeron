@@ -8,7 +8,7 @@ import { createChildControl } from './child_control.mjs';
 
 export const name = 'zeron-sdk-control';
 export const inject = ['agents', 'workingDirectory', 'sdkAppStartup', 'loader', 'zeronPolicy', 'subagents', 'commands'];
-const METHODS = new Set(['zeron/capabilities', 'zeron/childControl', 'zeron/commands']);
+const METHODS = new Set(['zeron/capabilities', 'zeron/childControl', 'zeron/commands', 'zeron/teamSnapshot', 'zeron/teamSetEnabled']);
 
 export async function apply(ctx, config) {
   // Resolve against the process's own dsh launcher, not the shim's npm
@@ -18,6 +18,7 @@ export async function apply(ctx, config) {
   const stock = await import(url);
   const slash = config.slash ? await import(config.slash) : null;
   const root = config.root;
+  const teams = config.team ? (await import(config.team)).createTeamControl(ctx, root, {enabled: true}) : null;
   const children = createChildControl(ctx, root);
   const input = new PassThrough();
   stock.apply(ctx, { input, maxTokensAsSuccess: false, startupWaitMs: 5000 });
@@ -26,8 +27,14 @@ export async function apply(ctx, config) {
     const abort = new AbortController();
     let active = 0;
     async function call(method, params) {
-      if (method === 'zeron/capabilities') return { childControl: children.supported() };
+      if (method === 'zeron/capabilities') return { childControl: children.supported(), teamControl: teams?.supported() === true };
       if (params?.sessionId !== root) throw new Error('Wrong DeepSeek chat');
+      if (method === 'zeron/teamSnapshot' || method === 'zeron/teamSetEnabled') {
+        if (!teams?.supported()) throw new Error('Agent Teams is unavailable');
+        return method === 'zeron/teamSetEnabled'
+          ? teams.setEnabled(params.enabled, abort.signal)
+          : teams.snapshot();
+      }
       if (method === 'zeron/childControl') return children.control(params, abort.signal);
       return slash ? slash.listCommands(ctx, root) : [];
     }

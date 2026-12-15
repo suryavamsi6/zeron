@@ -7,6 +7,18 @@ pub(super) fn catalog() -> Vec<ModelOption> {
     vec![
         web_search_option(),
         ModelOption {
+            id: "agentTeams".into(),
+            label: "Agent Teams (next message)".into(),
+            choices: [
+                ("saved", "Use saved mode (off for new chats)"),
+                ("on", "On"),
+                ("off", "Off"),
+            ].into_iter().map(|(id, label)| ModelOptionChoice {
+                id: id.into(), label: label.into(),
+            }).collect(),
+            default_choice: "saved".into(),
+        },
+        ModelOption {
             id: "maxTokens".into(),
             label: "Max output tokens".into(),
             choices: DEEPSEEK_OUTPUT_PRESETS
@@ -25,6 +37,7 @@ pub(super) fn catalog() -> Vec<ModelOption> {
 pub(super) struct Effective<'a> {
     pub max_tokens: Option<u64>,
     pub web_search: bool,
+    pub agent_teams: Option<bool>,
     pub system_prompt: Option<&'a str>,
 }
 
@@ -32,6 +45,7 @@ pub(super) fn effective(request: &RunRequest) -> Result<Effective<'_>, HarnessEr
     let mut options = Effective {
         max_tokens: None,
         web_search: true,
+        agent_teams: None,
         system_prompt: request
             .system_instructions
             .as_deref()
@@ -41,6 +55,12 @@ pub(super) fn effective(request: &RunRequest) -> Result<Effective<'_>, HarnessEr
     for (key, value) in &request.model_options {
         match key.as_str() {
             "maxTokens" => options.max_tokens = limit(value)?,
+            "agentTeams" => options.agent_teams = match value.as_str() {
+                Some("saved") => None,
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                _ => return Err(HarnessError::Protocol("agentTeams must be saved, on, or off".into())),
+            },
             "webSearch" => {
                 options.web_search = match value.as_str() {
                     Some("on") => true,

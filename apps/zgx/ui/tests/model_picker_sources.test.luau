@@ -268,3 +268,35 @@ test("DeepSeek output limits can be changed and reset without changing web searc
 	expect(reset.webSearch).to_be("off")
 	expect(app:error()).to_be(nil)
 end)
+
+test("DeepSeek Agent Teams mode can be enabled or left to the saved session", function()
+	local app = mount("picker_sources_fixture.luau")
+	app:resize(760, 760)
+	settle(app)
+	local models = table.clone(app:state("test_picker_models") :: { any })
+	local id = "deepseek/deepseek-flash"
+	table.insert(models, {
+		harness = "deepseek", value = id, label = "DeepSeek V4.1 Flash",
+		options = { { id = "agentTeams", label = "Agent Teams (next message)", default = "saved", choices = {
+			{ id = "saved", label = "Use saved mode (off for new chats)" },
+			{ id = "on", label = "On" }, { id = "off", label = "Off" },
+		} } },
+	})
+	app:set_state("test_picker_models", models)
+	app:set_state("test_picker_model", id)
+	settle(app)
+	app:click('role:button "Model"')
+	settle(app)
+	local option = 'role:button "Agent Teams (next message)"'
+	app:click(option)
+	settle(app)
+	app:click('role:option ~"On"')
+	settle(app)
+	expect(app:state("test_picker_options").agentTeams).to_be("on")
+	app:click(option)
+	settle(app)
+	app:click('role:option ~"Use saved mode"')
+	settle(app)
+	expect(app:state("test_picker_options").agentTeams).to_be(nil)
+	expect(app:error()).to_be(nil)
+end)

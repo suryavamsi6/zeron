@@ -268,10 +268,14 @@ async function start(config) {
     await writeFile(join(runtimeDirectory, 'child_control.mjs'), config.childControlSource, { mode: 0o600 });
     const slash = config.slashSource ? pathToFileURL(join(runtimeDirectory, 'slash.mjs')).href : undefined;
     if (slash) await writeFile(join(runtimeDirectory, 'slash.mjs'), config.slashSource, { mode: 0o600 });
+    const team = config.teamControlSource && !config.commandsOnly && !config.catalogOnly
+      ? pathToFileURL(join(runtimeDirectory, 'team_control.mjs')).href
+      : undefined;
+    if (team) await writeFile(join(runtimeDirectory, 'team_control.mjs'), config.teamControlSource, { mode: 0o600 });
     patch.splice(patch.findIndex(row => row.id === 'sdk-jsonrpc-server'), 1,
       { id: 'sdk-jsonrpc-server', disabled: true });
     patch.push({ insert: [{ id: 'zeron-sdk-control', name: pathToFileURL(controlPath).href,
-      config: { root: config.sessionId, slash } }] });
+      config: { root: config.sessionId, slash, team } }] });
   }
   let yaml = patch.map(row => `- ${JSON.stringify(row)}`).join('\n') + '\n';
   const names = new Set();
@@ -360,6 +364,28 @@ async function start(config) {
     process.stdin.destroy();
     return;
   }
+  let teamBoard = false;
+  let boardDirty = false;
+  let boardRead;
+  let boardSeq = -2;
+  const publishBoard = board => {
+    if (!stopped && board?.sessionId === session.id && board.asOfSeq > boardSeq) {
+      boardSeq = board.asOfSeq;
+      send({ type: 'teamBoard', board });
+    }
+  };
+  const refreshBoard = () => {
+    if (stopped || !teamBoard) return;
+    boardDirty = true;
+    boardRead ??= (async () => {
+      while (boardDirty && !stopped) {
+        boardDirty = false;
+        try {
+          publishBoard(await harness.client.request('zeron/teamSnapshot', { sessionId: session.id }, 5000));
+        } catch { return; }
+      }
+    })().finally(() => { boardRead = undefined; if (boardDirty) refreshBoard(); });
+  };
   notifications = harness.client.subscribeSessionTree(session.id);
   notificationTask = (async () => {
     for await (const notification of notifications) {
@@ -371,6 +397,8 @@ async function start(config) {
         if (change?.goal?.phase !== 'active') armedGoal = false;
         else if (change.operation === 'create' || change.operation === 'resume') armedGoal = true;
       }
+      if (method === 'session.event' && params.sessionId === session.id
+          && ['team/mode', 'team/task'].includes(params.event?.type)) refreshBoard();
       if (method === 'session.event' && params.event?.type === 'tool/result') {
         const data = params.event.data;
         const zeronImages = resultImages(data?.message?.content, config.dshHome);
@@ -405,6 +433,21 @@ async function start(config) {
   const capabilities = !title && config.controlSource
     ? await harness.client.request('zeron/capabilities', {}, 5000).catch(() => null)
     : null;
+  teamBoard = capabilities?.teamControl === true;
+  if (teamBoard) {
+    const selected = config.agentTeams;
+    let board;
+    try {
+      board = typeof selected === 'boolean'
+        ? await harness.client.request('zeron/teamSetEnabled', { sessionId: session.id, enabled: selected }, 5000)
+        : await harness.client.request('zeron/teamSnapshot', { sessionId: session.id }, 5000);
+    } catch {
+      if (typeof selected === 'boolean') throw new Error('Could not apply the requested Agent Teams mode; refresh and retry');
+    }
+    publishBoard(board);
+  } else if (typeof config.agentTeams === 'boolean' && !title) {
+    throw new Error('Agent Teams is unavailable in this DeepSeek runtime');
+  }
   const folder = config.resume && !title ? await resumedFolderNotice(config.cwd) : undefined;
   if (stopped) return;
   send({ type: 'ready', sessionId: session.id, childControl: capabilities?.childControl === true });

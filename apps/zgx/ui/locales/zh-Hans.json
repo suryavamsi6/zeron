@@ -3143,6 +3143,22 @@
       "the_host": "主机",
       "unreachable": "无法连接到{host}——连接恢复后将发送消息。"
     },
+    "team_board": {
+      "title": "智能体团队",
+      "on": "已启用",
+      "off": "已关闭",
+      "empty": "团队创建任务后会显示在这里。",
+      "failure": "无法读取任务看板。",
+      "ready": "待处理",
+      "blocked": "受阻",
+      "active": "进行中",
+      "done": "已完成",
+      "refresh": "刷新任务",
+      "more": "更多任务",
+      "owner": "负责人：{name}",
+      "blockers": "前置任务：{tasks}",
+      "overlap": "文件工作范围重叠"
+    },
     "lane_tab": {
       "worker_message": "给工作代理发送消息",
       "worker_send": "发送",
