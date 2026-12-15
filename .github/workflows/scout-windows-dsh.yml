@@ -1,0 +1,14 @@
+name: Windows DSH test installer
+on:
+  push:
+    branches: [scout/windows-dsh-8c39801]
+    paths: [.github/workflows/scout-windows-dsh.yml]
+permissions:
+  contents: read
+jobs:
+  windows:
+    uses: ./.github/workflows/zgx-build.yml
+    with:
+      version: '0.3.32'
+      platforms: windows
+      windows-feed: https://github.com/suryavamsi6/zeron/releases/latest/download
