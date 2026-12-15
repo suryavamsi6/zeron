@@ -991,6 +991,29 @@ impl SessionsEngine {
         }
     }
 
+    pub async fn control_native_child(
+        &self,
+        chat_id: &str,
+        child_ref: &str,
+        operation: Option<zeron_harness::NativeChildOperation>,
+    ) -> Result<bool, String> {
+        let child = lock(&self.inner.runs)
+            .get(chat_id)
+            .filter(|h| !h.retiring.load(std::sync::atomic::Ordering::Acquire))
+            .and_then(|h| h.turn.native_child(|id| subagent_doc_id(chat_id, id) == child_ref));
+        let Some(operation) = operation else {
+            return Ok(child.is_some());
+        };
+        let (child, sender) = child.ok_or_else(|| "This worker is not active or cannot be controlled".to_owned())?;
+        let (response, answer) = tokio::sync::oneshot::channel();
+        sender.try_send(zeron_harness::NativeChildRequest { child, operation, response })
+            .map_err(|_| "The worker controls are busy or disconnected".to_owned())?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), answer).await
+            .map_err(|_| "Timed out waiting for worker control; check the transcript".to_owned())?
+            .map_err(|_| "The worker runtime disconnected".to_owned())??;
+        Ok(true)
+    }
+
     pub fn stop_background_task(&self, chat_id: &str, task_id: &str) -> bool {
         lock(&self.inner.runs)
             .get(chat_id)

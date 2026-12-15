@@ -47,11 +47,11 @@ or second login in Zeron. Zeron's normal tool approvals still apply.
 | --- | --- |
 | Model and effort | The pinned official adapter offers Flash and V4 Pro. Minimal maps to DeepSeek's Off; Low, High, and Max are native efforts. Host-configured gateway routes retain their own model and effort validation. |
 | Composer and skills | Project skills and the configured DSH home's skills are discoverable. Flash accepts supported image attachments; V4 Pro is text-only in the pinned SDK. |
-| Streaming and tools | Text, reasoning, normalized tool activity, text tool results, and known token usage pass through Zeron. Do not assume every DSH tool-result image or rich diff is available in the transcript. |
+| Streaming and tools | Text, reasoning, tool activity, and known token usage pass through Zeron. Applied tool diffs use the native diff view for the first hunk, with bounded text for additional hunks. Supported local raster attachments appear as previews; missing, corrupt, offloaded or oversized objects preserve the text result. |
 | Plan, approvals, and questions | Plan comes from the Zeron control at run start. Permissions stay under Zeron's access policy. A declined or dismissed approval does not grant a tool call. |
 | Steering and stop | Pending follow-ups go in at a turn boundary. The pinned SDK queues prompts, not step-boundary interrupts; Stop can shut down the run. Do not report this as Codex/Claude live steering. |
 | Sessions and MCP | Resume a saved Zeron chat using its SDK session identity. Zeron mounts host-selected MCP tools. This is not a general import of unrelated DSH web sessions or plugins. |
-| Subagents | In-process child lifecycle maps to named, reopenable transcripts. Nested names retain their parent path in Zeron's flat Subagents list. The pinned SDK does not offer a general-purpose RPC for directly steering or stopping an arbitrary child. |
+| Subagents | In-process children appear as named, reopenable transcripts, with nested parent paths. Open a live controllable child to send a message or stop that child without stopping its parent. The controls are backed by a private host-side adapter to DSH's native child service, not a public SDK command. Finished, foreign or unsupported workers do not get controls. |
 
 ## Native goals
 
@@ -65,6 +65,17 @@ rounds until it finishes or you stop it. Native compaction is also available
 through `/compact`.
 
 These are managed SDK features, not a copy of the official web UI.
+
+## Native slash commands
+
+Type `/` in the composer to discover commands registered by the pinned SDK
+for a probe session. The normal Zeron picker is used, and before a command is
+sent the sidecar verifies the exact chat's effective command identities.
+`/goal` and `/compact` use DSH's native routing and cannot silently become
+ordinary model prompts when absent. Plan and permissions stay controlled by
+Zeron. Desktop-only commands and arbitrary plugin handlers aren't exposed:
+the SDK's public query protocol doesn't dispatch those handlers, and mounting
+a provider isn't permission for it to perform arbitrary command side effects.
 
 ## Verification
 

@@ -1083,6 +1083,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         command(&text(&id), json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
+    host.async_action("chat.native_child_control", move |args| async move {
+        native_child_control(args).await.map_err(String::from)
+    });
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
     host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
     host.async_action("chat.warm", move |args| async move { warm(args).await.map_err(String::from) });
@@ -4432,6 +4435,26 @@ fn queued_attachment(path: &str) -> Value {
         fields.push(("src", Value::from(path)));
     }
     Value::record(fields)
+}
+
+async fn native_child_control(args: Value) -> Result<Value, Outcome> {
+    let id = args.field("session").map(text).unwrap_or_default();
+    let child = args.field("child").map(text).unwrap_or_default();
+    let action = args.field("action").map(text).unwrap_or_default();
+    if id.is_empty() || child.is_empty() {
+        return Err("missing");
+    }
+    let chats = CHATS.with(Rc::clone);
+    let mut params = json!({ "chatId": id, "childRef": child, "action": action });
+    if let Some(message) = args.field("text").filter(|v| matches!(v, Value::Str(_))) {
+        params["text"] = json!(text(message));
+    }
+    if let Some(device) = chats.chat(&id).and_then(|c| chats.target(&c)) {
+        params["targetDeviceId"] = json!(device);
+    }
+    let reply = engine::get().call("ControlNativeChild", params).await
+        .map_err(|e| engine::outcome(&e))?;
+    Ok(Value::Bool(reply["available"] == true))
 }
 
 async fn stop_task(args: Value) -> Result<Value, Outcome> {

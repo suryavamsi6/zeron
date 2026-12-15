@@ -153,6 +153,17 @@ async function handle(request) {
     const answer = await serverRequest('approval/request', { sessionId, toolName: 'bash', callId: 'call-1', reason: 'test command' });
     event(sessionId, 'tool/result', { message: { toolCallId: 'call-1', isError: answer.outcome !== 'allowed-once', content: [{ type: 'text', text: answer.outcome }] } });
   }
+  if (text === 'bad-tool-image') {
+    const hash = 'a'.repeat(64);
+    const dir = join(process.env.DSH_HOME, 'attachments', 'v1', 'objects', 'aa');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, hash), 'xxxx');
+    event(sessionId, 'tool/call', { callId: 'bad-preview', name: 'read_image', arguments: '{"file_path":"test.png"}' });
+    event(sessionId, 'tool/result', { message: { toolCallId: 'bad-preview', isError: false, content: [
+      { type: 'text', text: 'Fallback' },
+      { type: 'image', attachment: { attachmentId: `sha256:${hash}`, mediaType: 'image/png', bytes: 4, width: 1, height: 1 } },
+    ] } });
+  }
   if (text === 'question') {
     const answer = await serverRequest('user-question/ask', { requestId: 'question-1', sessionId, questions: [{ id: 'choice', question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] });
     assert.deepEqual(answer, { answers: [{ id: 'choice', selected: ['B'] }] });

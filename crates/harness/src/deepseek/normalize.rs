@@ -236,7 +236,8 @@ impl Normalizer {
                 if session == self.session && self.children.launch_result(&id, data, &mut result) {
                     return Ok(vec![]);
                 }
-                let output: String = message["content"]
+                let is_error = message["isError"].as_bool().unwrap_or(false);
+                let mut output = message["content"]
                     .as_array()
                     .map(|blocks| {
                         blocks
@@ -246,16 +247,42 @@ impl Normalizer {
                             .join("\n")
                             .chars()
                             .take(32768)
-                            .collect()
+                            .collect::<String>()
                     })
                     .unwrap_or_default();
+                let mut diff = None;
+                if !is_error && let Some(hunks) = data["meta"]["diffs"].as_array() {
+                    for hunk in hunks.iter().take(16).filter_map(tool_diff) {
+                        if diff.is_none() {
+                            diff = Some(hunk);
+                        } else {
+                            // The shared tool card has one native diff slot.
+                            // Preserve other applied hunks as a bounded text fallback.
+                            output.push_str(&format!("\n\n--- {}\n", hunk.path));
+                            for (prefix, text) in [
+                                ('-', hunk.old_text.as_deref().unwrap_or_default()),
+                                ('+', &hunk.new_text),
+                            ] {
+                                for line in text.lines() {
+                                    output.push(prefix);
+                                    output.push_str(line);
+                                    output.push('\n');
+                                }
+                            }
+                            if output.len() > 32_768 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let image_payloads = tool_images(&params["zeronImages"]);
                 result.push(AgentEvent::ToolResult {
                     id,
-                    is_error: message["isError"].as_bool().unwrap_or(false),
-                    output: (!output.is_empty()).then_some(output),
-                    diff: None,
+                    is_error,
+                    output: (!output.is_empty()).then(|| cap_bytes(&output, 32_768).to_owned()),
+                    diff,
                     preview_paths: vec![],
-                    image_payloads: vec![],
+                    image_payloads,
                     exit_code: None,
                 });
             }
@@ -281,6 +308,64 @@ impl Normalizer {
     }
 }
 
+fn cap_bytes(value: &str, limit: usize) -> &str {
+    &value[..value.floor_char_boundary(limit)]
+}
+
+fn tool_diff(hunk: &Value) -> Option<zeron_proto::ToolDiff> {
+    let path = hunk["path"].as_str()?;
+    if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
+        return None;
+    }
+    let old = match hunk.get("oldText")? {
+        Value::String(text) => Some(text.as_str()),
+        Value::Null => None,
+        _ => return None,
+    };
+    let new = hunk["newText"].as_str()?;
+    const LIMIT: usize = 32_768;
+    Some(zeron_proto::ToolDiff {
+        path: path.to_owned(),
+        old_text: old.map(|text| cap_bytes(text, LIMIT).to_owned()),
+        new_text: cap_bytes(new, LIMIT).to_owned(),
+        start_line: None, // SDK contextual hunks do not carry line offsets.
+        truncated: old.is_some_and(|text| text.len() > LIMIT) || new.len() > LIMIT,
+        total_additions: None,
+        total_deletions: None,
+    })
+}
+
+fn tool_images(value: &Value) -> Vec<zeron_proto::ToolResultImage> {
+    let Some(rows) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut remaining = (4 * 1024 * 1024usize).div_ceil(3) * 4;
+    rows.iter()
+        .take(4)
+        .filter_map(|row| {
+            let name = row["name"].as_str()?;
+            let data = row["dataBase64"].as_str()?;
+            if name.is_empty()
+                || name.len() > 512
+                || name.contains(['/', '\\'])
+                || name.chars().any(char::is_control)
+                || data.is_empty()
+                || data.len() > remaining
+                || !data
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                return None;
+            }
+            remaining -= data.len();
+            Some(zeron_proto::ToolResultImage {
+                name: name.to_owned(),
+                data_base64: data.to_owned(),
+            })
+        })
+        .collect()
+}
+
 fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, HarnessError> {
     value[key]
         .as_str()
@@ -292,6 +377,38 @@ fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, HarnessError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn applied_tool_results_keep_native_media_and_text_fallback() {
+        let mut normalizer = Normalizer::new("s".into());
+        let result = normalizer
+            .notification(&json!({
+                "method": "session.event",
+                "params": {
+                    "sessionId": "s",
+                    "zeronImages": [
+                        { "name": "asset.png", "dataBase64": "aW1hZ2U=" },
+                        { "name": "../unsafe.png", "dataBase64": "aW1hZ2U=" }
+                    ],
+                    "event": { "seq": 1, "type": "tool/result", "data": {
+                        "message": { "toolCallId": "tool", "isError": false, "content": [
+                            { "type": "text", "text": "Applied" }
+                        ] },
+                        "meta": { "diffs": [
+                            { "path": "first.rs", "oldText": null, "newText": "pub fn first() {}" },
+                            { "path": "second.rs", "oldText": "before", "newText": "after" }
+                        ] }
+                    } }
+                }
+            }))
+            .unwrap();
+        assert!(matches!(&result[..],
+            [AgentEvent::ToolResult { id, output: Some(output), diff: Some(diff), image_payloads, .. }]
+            if id == "tool" && output.contains("Applied") && output.contains("+after")
+                && diff.path == "first.rs" && diff.old_text.is_none()
+                && diff.start_line.is_none() && image_payloads.len() == 1
+                && image_payloads[0].name == "asset.png"));
+    }
 
     #[test]
     fn committed_stream_preserves_order_and_rejects_duplicates() {

@@ -3144,6 +3144,10 @@
       "unreachable": "Can't reach {host} — messages will send when it's reachable."
     },
     "lane_tab": {
+      "worker_message": "Message worker",
+      "worker_send": "Send",
+      "worker_stop": "Stop worker",
+      "worker_error": "Worker request failed. Check its transcript.",
       "subagent": "Subagent",
       "side_chat": "Side chat",
       "placeholder": "Ask the side chat…",

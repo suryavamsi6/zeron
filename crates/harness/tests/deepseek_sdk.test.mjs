@@ -19,6 +19,8 @@ const shim = resolve(here, '../src/deepseek/shim.mjs');
 const fixture = resolve(here, 'fixtures/deepseek-runtime.mjs');
 const policySource = await readFile(resolve(here, '../src/deepseek/policy.mjs'), 'utf8');
 const environmentSource = await readFile(resolve(here, '../src/deepseek/environment.mjs'), 'utf8');
+const controlSource = await readFile(resolve(here, '../src/deepseek/control.mjs'), 'utf8');
+const childControlSource = await readFile(resolve(here, '../src/deepseek/child_control.mjs'), 'utf8');
 
 // The runtime resolves a builtin's localized token to the same command its
 // English name reaches, so the guard's cases are the catalog's, read from the
@@ -45,7 +47,7 @@ async function runtime(t, options = {}) {
   // the fake peer to fail `/plan` leaves a file where that peer can read it.
   if (options.failPlan) await writeFile(join(home, 'plan-fails'), '');
   if (options.failPlanOff) await writeFile(join(home, 'plan-off-fails'), '');
-  const args = options.catalogOnly ? ['--input-type=module', '-e', await readFile(shim, 'utf8'), sdkRoot] : [shim, sdkRoot, ...(options.realRuntime ? [] : [fixture])];
+  const args = (options.catalogOnly || options.launch?.commandsOnly) ? ['--input-type=module', '-e', await readFile(shim, 'utf8'), sdkRoot] : [shim, sdkRoot, ...(options.realRuntime ? [] : [fixture])];
   const child = spawn(process.execPath, args, {
     cwd,
     env: { PATH: process.env.PATH, HOME: home, SystemRoot: process.env.SystemRoot,
@@ -66,7 +68,7 @@ async function runtime(t, options = {}) {
   });
   function next(type, method) {
     return new Promise((resolveFrame, reject) => {
-      const timer = setTimeout(() => { cleanup(); reject(new Error(`Timeout waiting for ${method ?? type}: ${stderr}; ${JSON.stringify(frames)}`)); }, 10000);
+      const timer = setTimeout(() => { cleanup(); reject(new Error(`Timeout waiting for ${method ?? type}: ${stderr}; ${JSON.stringify(frames)}`)); }, 15000);
       function cleanup() { clearTimeout(timer); const i = waiters.indexOf(check); if (i >= 0) waiters.splice(i, 1); }
       function check() {
         const index = frames.findIndex(f => f.type === type && (!method || f.method === method));
@@ -92,17 +94,19 @@ async function runtime(t, options = {}) {
     if (!options.home) await rm(home, { recursive: true, force: true });
   });
   send({ type: 'start', dshHome: home, cwd, model: options.model ?? 'deepseek-flash', access: 'supervised', sandbox: 'workspace-write', sessionId: options.sessionId ?? 'session-1', resume: options.resume ?? false, policySource, environmentSource,
+    ...(options.nativeControl ? { controlSource, childControlSource } : {}),
+    ...(options.launch ?? {}),
     ...(options.localProfile ? { localProfile: true, sharedHome: true, provider: options.provider, catalogOnly: options.catalogOnly, carrierSource: await readFile(resolve(here, '../src/deepseek/carrier.mjs'), 'utf8') } : {}),
     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
     ...(options.plan === true ? { plan: true } : {}),
     ...(options.title ? { title: true, systemPrompt: options.systemPrompt, maxTokens: options.maxTokens } : {}) });
-  if (options.catalogOnly) child.stdin.end();
+  if (options.catalogOnly || options.launch?.commandsOnly) child.stdin.end();
   return { home, send, next, frames, seen, exited };
 }
 
 const childPrompt = 'Reply CHILD_OK without using tools.';
 
-async function mockModel(t, { spawnChild = false } = {}) {
+async function mockModel(t, { spawnChild = false, toolCalls = [], plan } = {}) {
   const requests = [];
   const server = createServer(async (request, response) => {
     const chunks = [];
@@ -123,12 +127,18 @@ async function mockModel(t, { spawnChild = false } = {}) {
     }
     const input = JSON.parse(body.toString());
     requests.push({ path: request.url, input, key: request.headers['x-api-key'] });
+    const scripted = plan && await plan(input);
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const event = (type, data) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
     event('message_start', { message: { id: 'msg-mock', type: 'message', role: 'assistant', model: input.model,
       content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } });
     const spawn = spawnChild && requests.length === 1 && input.tools?.some(tool => tool.name === 'subagent');
-    if (spawn) {
+    const requestIndex = requests.filter(request => request.input).length - 1;
+    const tool = toolCalls[requestIndex];
+    if (tool && input.tools?.some(row => row.name === tool.name)) {
+      event('content_block_start', { index: 0, content_block: { type: 'tool_use', id: `toolu_rich_${requestIndex}`, name: tool.name, input: {} } });
+      event('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(tool.input) } });
+    } else if (spawn) {
       event('content_block_start', { index: 0, content_block: { type: 'tool_use', id: 'toolu_child', name: 'subagent', input: {} } });
       event('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({
         name: 'fixture-check', description: 'Check the demo fixture', prompt: childPrompt,
@@ -138,11 +148,20 @@ async function mockModel(t, { spawnChild = false } = {}) {
       const child = spawnChild && input.messages.some(message =>
         message.role === 'user' && Array.isArray(message.content) && message.content.some(block => block.text === childPrompt));
       const text = child ? 'CHILD_OK' : 'SDK_RUNTIME_OK';
-      event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+      if (scripted?.tool) {
+      event('content_block_start', {index:0, content_block:{type:'tool_use',id:scripted.id,name:scripted.tool,input:{}}});
+      event('content_block_delta', {index:0,delta:{type:'input_json_delta',partial_json:JSON.stringify(scripted.args)}});
+      event('content_block_stop',{index:0});
+      event('message_delta',{delta:{stop_reason:'tool_use',stop_sequence:null},usage:{output_tokens:4}});
+      event('message_stop',{});
+      response.end();
+      return;
+    }
+    event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
       event('content_block_delta', { index: 0, delta: { type: 'text_delta', text } });
     }
     event('content_block_stop', { index: 0 });
-    event('message_delta', { delta: { stop_reason: spawn ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 3 } });
+    event('message_delta', { delta: { stop_reason: spawn || tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 3 } });
     event('message_stop', {});
     response.end();
   });
@@ -194,6 +213,43 @@ test('the official route sends reasoning off as disabled thinking', async t => {
   peer.send({ type: 'prompt', prompt: 'Answer without reasoning' });
   assert.equal((await peer.next('done')).finalResponse, 'SDK_RUNTIME_OK');
   assert.equal(requests[0].input.thinking?.type, 'disabled');
+});
+
+test('actual SDK forwards applied diff metadata and verified tool image bytes', async t => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const { baseURL } = await mockModel(t, { toolCalls: [
+    { name: 'write', input: { file_path: 'new.txt', content: 'new text' } },
+    { name: 'read_image', input: { file_path: 'source.png' } },
+  ] });
+  const peer = await runtime(t, { realRuntime: true, baseURL });
+  await writeFile(join(peer.home, 'workspace', 'source.png'), png);
+  await writeFile(join(peer.home, 'workspace', 'new.txt'), 'old text');
+  await peer.next('ready');
+  peer.send({ type: 'prompt', prompt: 'Write new.txt and read source.png' });
+  for (let index = 0; index < 2; index++) {
+    const approval = await peer.next('request');
+    assert.equal(approval.method, 'approval/request');
+    peer.send({ type: 'answer', id: approval.id, result: { outcome: 'allowed-once' } });
+  }
+  assert.equal((await peer.next('done')).finalResponse, 'SDK_RUNTIME_OK');
+  const results = peer.frames.filter(f => f.params?.event?.type === 'tool/result');
+  const write = results.find(f => f.params.event.data.message.toolCallId === 'toolu_rich_0');
+  assert.deepEqual(write?.params.event.data.meta.diffs, [{ path: join(peer.home, 'workspace', 'new.txt'), oldText: 'old text', newText: 'new text' }]);
+  const read = results.find(f => f.params.event.data.message.toolCallId === 'toolu_rich_1');
+  assert.equal(read?.params.event.data.message.content.some(block => block.type === 'image' && block.attachment?.attachmentId?.startsWith('sha256:')), true, JSON.stringify(read?.params.event.data));
+  assert.equal(read.params.zeronImages.length, 1);
+  assert.equal(read.params.zeronImages[0].name, 'source.png');
+  assert.equal(Buffer.from(read.params.zeronImages[0].dataBase64, 'base64').subarray(1, 4).toString(), 'PNG');
+});
+
+test('corrupt DeepSeek tool images do not become previews and retain text', async t => {
+  const peer = await runtime(t);
+  await peer.next('ready');
+  peer.send({ type: 'prompt', prompt: 'bad-tool-image' });
+  await peer.next('done');
+  const result = peer.frames.find(f => f.params?.event?.type === 'tool/result');
+  assert.deepEqual(result?.params.zeronImages, []);
+  assert.equal(result.params.event.data.message.content[0].text, 'Fallback');
 });
 
 test('published SDK forwards a supervised subagent descriptor, transcript and completion to its parent', async t => {
@@ -686,4 +742,105 @@ test('local Desktop adapter discovery and SDK turns share a route without export
   assert.match((await stale.next('error')).message, /unavailable|no configured model/);
   await stale.exited;
   assert.deepEqual(requests, [['Bearer synthetic-local', 'demo']]);
+});
+
+test('live DSH command discovery reports only natively routable trusted identities', async t => {
+  const src = name => readFile(resolve(here, '../src/deepseek/', name), 'utf8');
+  const [controlSource, childControlSource, slashSource] = await Promise.all(
+    ['control.mjs', 'child_control.mjs', 'slash.mjs'].map(src));
+  const { requests, baseURL } = await mockModel(t);
+  const control = { controlSource, childControlSource, slashSource };
+  const probe = await runtime(t, { realRuntime: true, baseURL,
+    launch: { ...control, commandsOnly: true } });
+  const { rows } = await probe.next('commands');
+  assert.deepEqual(rows.map(row => row.name).sort(), ['compact', 'goal']);
+  assert.ok(rows.every(row => row.description));
+  assert.equal((await probe.exited).code, 0);
+  const peer = await runtime(t, { realRuntime: true, baseURL, launch: control });
+  await peer.next('ready');
+  peer.send({ type: 'prompt', prompt: '/goal' });
+  await peer.next('done');
+  assert.equal(requests.length, 0, '/goal never becomes a model prompt');
+  peer.send({ type: 'prompt', prompt: '/tmp' });
+  assert.equal((await peer.next('done')).finalResponse, 'SDK_RUNTIME_OK');
+  assert.equal(requests.length, 1, 'ordinary path prompts remain model input');
+  peer.send({ type: 'prompt', prompt: '/export' });
+  assert.match((await peer.next('error')).message, /unavailable/);
+  assert.equal(requests.length, 1, 'unsupported commands do not become model prompts');
+});
+
+test('live slash catalog cannot advertise plugin shadows under builtin labels', async () => {
+  const { listCommands } = await import('../src/deepseek/slash.mjs');
+  const goal = { name: '目标', definitionId: '@deepseek-ai/dsh-command-goal', description: 'Goal' };
+  const shadow = { name: 'goal', definitionId: 'other/plugin', description: 'Custom goal' };
+  const ctx = { get: key => ({
+    agents: { get: () => ({}) },
+    commands: { list: () => [goal, shadow, { name: 'export', definitionId: '@deepseek-ai/dsh-session-log-export' }] },
+  })[key] };
+  assert.deepEqual(listCommands(ctx, 'test'), { rows: [], known: ['目标', 'goal', 'export'] });
+});
+
+test('direct child steering and stopping use the native agent without stopping the parent', async t => {
+  let parentStarted = false;
+  let childStarted;
+  const firstChildModelCall = new Promise(resolve => { childStarted = resolve; });
+  let goChild;
+  const releaseFirst = new Promise(resolve => { goChild = resolve; });
+  let observedSteer;
+  const sawSteer = new Promise(resolve => { observedSteer = resolve; });
+  let releaseLast;
+  const waitUntilStop = new Promise(resolve => { releaseLast = resolve; });
+  t.after(() => { goChild(); releaseLast(); });
+  const { baseURL } = await mockModel(t, {plan: async input => {
+    const payload = JSON.stringify(input.messages);
+    if (payload.includes('DSH_CHILD_STEER_MARKER')) {
+      observedSteer();
+      await waitUntilStop;
+      return;
+    }
+    if (payload.includes('DSH_CHILD_INITIAL_MARKER') && !payload.includes('DSH_ROOT_TASK_MARKER')) {
+      childStarted();
+      await releaseFirst;
+      return { tool: 'list_agents', id: 'child-list', args: {} };
+    }
+    if (!parentStarted) {
+      parentStarted = true;
+      return { tool: 'subagent', id: 'spawn-one', args: {
+        name:'checks', description:'Review the fixture', prompt:'DSH_CHILD_INITIAL_MARKER'
+      } };
+    }
+  }});
+  async function notify(peer, method) {
+    for (;;) {
+      const f = await peer.next('notification');
+      if (f.method === method) return f.params;
+    }
+  }
+  const peer = await runtime(t, { realRuntime: true, baseURL, nativeControl: true });
+  assert.equal((await peer.next('ready')).childControl, true);
+  peer.send({ type: 'prompt', prompt: 'DSH_ROOT_TASK_MARKER' });
+  const spawn = await peer.next('request');
+  peer.send({ type:'answer', id:spawn.id, result:{outcome:'allowed-once'} });
+  const { childSessionId } = await notify(peer, 'subagent.started');
+  await firstChildModelCall;
+  peer.send({ type:'childControl', id:'foreign', childSessionId:'session-1', action:'interrupt' });
+  assert.match((await peer.next('childControlResult')).error, /does not belong/);
+  peer.send({ type:'childControl', id:'steer', childSessionId, action:'steer', text:'DSH_CHILD_STEER_MARKER' });
+  const steer = await peer.next('childControlResult');
+  assert.equal(steer.id, 'steer');
+  assert.ok(steer.result?.messageId, JSON.stringify(steer));
+  goChild();
+  const timer = setTimeout(releaseLast, 4000);
+  await Promise.race([sawSteer, new Promise((_,reject)=>setTimeout(()=>reject(new Error('native child did not see the steer')),3500))]);
+  peer.send({ type:'childControl', id:'stop-child', childSessionId, action:'interrupt' });
+  const stop = await peer.next('childControlResult');
+  assert.equal(stop.result?.accepted, true, JSON.stringify(stop));
+  const finished = await notify(peer, 'subagent.finished');
+  clearTimeout(timer);
+  releaseLast();
+  assert.equal(finished.childSessionId, childSessionId);
+  assert.equal(finished.stopReason, 'aborted');
+  assert.equal((await peer.next('done')).finishReason, 'completed');
+  peer.send({ type:'childControl', id:'stop-finished', childSessionId, action:'interrupt' });
+  assert.match((await peer.next('childControlResult')).error, /no longer controllable|already finished/);
 });

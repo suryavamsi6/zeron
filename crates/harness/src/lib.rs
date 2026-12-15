@@ -51,6 +51,24 @@ struct StopRequestState {
     pending: Option<Option<u64>>,
 }
 
+#[derive(Debug, Clone)]
+pub enum NativeChildOperation {
+    Steer(String),
+    Interrupt,
+}
+
+pub struct NativeChildRequest {
+    pub child: String,
+    pub operation: NativeChildOperation,
+    pub response: oneshot::Sender<Result<(), String>>,
+}
+
+#[derive(Default)]
+struct NativeChildren {
+    sender: Option<mpsc::Sender<NativeChildRequest>>,
+    active: std::collections::HashSet<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct TurnControl {
     stop: std::sync::Arc<tokio::sync::Notify>,
@@ -61,10 +79,31 @@ pub struct TurnControl {
     background: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     processes: std::sync::Arc<background::BackgroundWork>,
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    native_children: std::sync::Arc<std::sync::Mutex<NativeChildren>>,
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl TurnControl {
+    pub fn enable_native_children(&self, sender: mpsc::Sender<NativeChildRequest>) {
+        self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sender = Some(sender);
+    }
+
+    pub fn set_native_child_running(&self, id: &str, running: bool) {
+        let mut children = self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if running {
+            children.active.insert(id.to_owned());
+        } else {
+            children.active.remove(id);
+        }
+    }
+
+    pub fn native_child(&self, matches: impl Fn(&str) -> bool) -> Option<(String, mpsc::Sender<NativeChildRequest>)> {
+        let children = self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sender = children.sender.as_ref().filter(|s| !s.is_closed())?;
+        let id = children.active.iter().find(|id| matches(id.as_str()))?;
+        Some((id.clone(), sender.clone()))
+    }
+
     pub fn enable_generation_scoped_stop(&self) {
         self.generation_scoped_stop
             .store(true, std::sync::atomic::Ordering::Release);

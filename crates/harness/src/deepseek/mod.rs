@@ -1,4 +1,5 @@
 mod normalize;
+mod slash;
 mod shared;
 pub use shared::{set_shared_enabled, shared_enabled};
 const CARRIER: &str = include_str!("carrier.mjs");
@@ -26,7 +27,8 @@ use zeron_proto::{
 };
 
 use crate::{
-    Harness, HarnessError, ModelCatalog, ModelContext, RunControls,
+    Harness, HarnessError, ModelCatalog, ModelContext, NativeChildOperation, NativeChildRequest,
+    RunControls,
     process::{Command, Stdio},
 };
 
@@ -36,6 +38,8 @@ pub const DEFAULT_MODEL: &str = "deepseek-flash";
 /// API-key route, which is the one this build has always run.
 pub const DEFAULT_PROVIDER: &str = "deepseek-official";
 const SHIM: &str = include_str!("shim.mjs");
+const CONTROL: &str = include_str!("control.mjs");
+const CHILD_CONTROL: &str = include_str!("child_control.mjs");
 const POLICY: &str = include_str!("policy.mjs");
 const ENVIRONMENT: &str = include_str!("environment.mjs");
 pub(crate) const PACKAGE_JSON: &str = include_str!("package.json");
@@ -391,7 +395,7 @@ fn configuration(request: &RunRequest, home: &Path, session: &str) -> Result<Val
         "type": "start", "sessionId": session, "resume": request.resume.is_some(),
         "dshHome": home, "cwd": cwd, "model": model, "provider": provider,
         "sharedHome": shared_home, "access": request.access, "plan": request.plan,
-        "sandbox": request.sandbox, "policySource": POLICY, "environmentSource": ENVIRONMENT,
+        "sandbox": request.sandbox, "slashSource": slash::source(), "policySource": POLICY, "controlSource": CONTROL, "childControlSource": CHILD_CONTROL, "environmentSource": ENVIRONMENT,
         "mcp": request.mcp.iter().chain(request.extra_mcp.iter()).collect::<Vec<_>>()
     });
     if request.env.contains_key("ZERON_DEEPSEEK_LOCAL_PROFILE") {
@@ -508,29 +512,8 @@ impl Harness for DeepSeekHarness {
             },
         })
     }
-    /// The dsh built-ins this sidecar can route. `/plan` is deliberately not
-    /// listed: plan mode is set by Zeron when a run starts, and the sidecar
-    /// refuses a typed `/plan` (`refusesCommand` in shim.mjs), so advertising
-    /// it would offer a command that always fails. `/goal` and `/compact` go
-    /// through `session/query`, and their direct text reaches the transcript
-    /// as a notice (SUR-57).
-    async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
-        Ok(vec![
-            SlashCommand {
-                name: "goal".into(),
-                description: "Create, edit, pause or resume a goal".into(),
-                // The runtime's own grammar: a bare `edit` is `invalid-edit`
-                // there, so the hint must not offer one (`dsh-command-goal`).
-                input_hint: Some(
-                    "[<objective> | clear | edit <objective> | pause | resume]".into(),
-                ),
-            },
-            SlashCommand {
-                name: "compact".into(),
-                description: "Summarize the conversation to free context".into(),
-                input_hint: None,
-            },
-        ])
+    async fn commands_for(&self, cwd: &Path) -> Result<Vec<SlashCommand>, HarnessError> {
+        Ok(slash::discover(&self.sdk_root, cwd).await.unwrap_or_default())
     }
     fn model_context(&self) -> Result<Option<ModelContext>, HarnessError> {
         let Some(node) = node() else { return Ok(None) };
@@ -707,6 +690,9 @@ async fn run_child(
     let mut answers: FuturesUnordered<BoxFuture<'static, (String, Value)>> =
         FuturesUnordered::new();
     let mut normalizer = normalize::Normalizer::new(session.to_owned());
+    let (child_tx, mut child_rx) = mpsc::channel::<NativeChildRequest>(8);
+    let mut child_pending: BTreeMap<String, tokio::sync::oneshot::Sender<Result<(), String>>> =
+        BTreeMap::new();
     let mut active = true;
     let mut pending = std::collections::VecDeque::new();
     let result = async {
@@ -728,6 +714,19 @@ async fn run_child(
                 Some((id, result)) = answers.next(), if !answers.is_empty() => {
                     write(&mut stdin, json!({"type":"answer", "id":id, "result":result})).await?;
                 }
+                Some(control) = child_rx.recv() => {
+                    if child_pending.len() >= 8 {
+                        let _ = control.response.send(Err("Too many pending DeepSeek child requests".into()));
+                        continue;
+                    }
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let (action, text) = match control.operation {
+                        NativeChildOperation::Steer(text) => ("steer", Some(text)),
+                        NativeChildOperation::Interrupt => ("interrupt", None),
+                    };
+                    write(&mut stdin, json!({ "type": "childControl", "id": id, "childSessionId": control.child, "action": action, "text": text })).await?;
+                    child_pending.insert(id, control.response);
+                }
                 Some(steer) = controls.steering.recv() => {
                     if steer.config.as_ref().is_some_and(|next| next.model != request.model || next.access != request.access || next.reasoning != request.reasoning || next.cwd != request.cwd || next.model_options != request.model_options || next.sandbox != request.sandbox) {
                         return Err(HarnessError::Protocol("DeepSeek runtime configuration changes require a restart".into()));
@@ -741,13 +740,39 @@ async fn run_child(
                     let frame: Value = serde_json::from_str(&line).map_err(|_| HarnessError::Protocol("Malformed DeepSeek sidecar frame".into()))?;
                     match frame["type"].as_str() {
                         Some("ready") => {
+                            if frame["childControl"] == true {
+                                controls.turn.enable_native_children(child_tx.clone());
+                            }
                             tx.send(Ok(AgentEvent::SessionStarted {
                                 harness: HarnessId::DeepSeek, model: request.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into()), tools: vec![],
                                 cwd: request.cwd.clone(), session_id: session.into(), assistant_message_id: uuid::Uuid::new_v4().to_string(),
                             })).await.map_err(|_| HarnessError::Protocol("DeepSeek event receiver closed".into()))?;
                         }
                         Some("notification") => {
-                            for event in normalizer.notification(&frame)? { let _ = tx.send(Ok(event)).await; }
+                            for event in normalizer.notification(&frame)? {
+                                match &event {
+                                    AgentEvent::ToolCall { id, call } if call.is_subagent_spawn() => controls.turn.set_native_child_running(id, true),
+                                    AgentEvent::Subagent { parent_tool_use_id, event } => match event.as_ref() {
+                                        AgentEvent::Done { .. } => controls.turn.set_native_child_running(parent_tool_use_id, false),
+                                        AgentEvent::UserMessage { .. } => controls.turn.set_native_child_running(parent_tool_use_id, true),
+                                        _ => {}
+                                    },
+                                    _ => {}
+                                }
+                                let _ = tx.send(Ok(event)).await;
+                            }
+                        }
+                        Some("childControlResult") => {
+                            if let Some(response) = frame["id"].as_str().and_then(|id| child_pending.remove(id)) {
+                                let result = if let Some(error) = frame["error"].as_str() {
+                                    Err(crate::redact_secrets(error))
+                                } else if frame["result"]["accepted"] == true || frame["result"]["messageId"].as_str().is_some_and(|id| !id.is_empty()) {
+                                    Ok(())
+                                } else {
+                                    Err("DeepSeek child operation was not acknowledged".into())
+                                };
+                                let _ = response.send(result);
+                            }
                         }
                         Some("request") => {
                             let id = frame["id"].as_str().ok_or_else(|| HarnessError::Protocol("Missing host request identity".into()))?.to_owned();

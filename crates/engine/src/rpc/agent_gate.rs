@@ -45,6 +45,9 @@ impl EngineRpc {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
             return Ok(params);
         };
+        if method == methods::CONTROL_NATIVE_CHILD {
+            return Err(refused("Only the person can directly control a native worker"));
+        }
         if matches!(
             method,
             methods::AWAIT_BACKGROUND
@@ -447,6 +450,23 @@ mod tests {
         assert_eq!(stopped["stopping"], true);
         assert!(shown(&core).is_empty());
         assert_eq!(core.commands.read(&server_id).unwrap().status, "stopped");
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn native_child_controls_reject_agent_callers_before_routing() {
+        let (_temp, core) = core().await;
+        let params = json!({
+            "chatId":"parent", "childRef":"parent--sub--worker", "action":"interrupt",
+            "targetDeviceId":"another-device"
+        });
+        let rpc = core.rpc_service();
+        let denied = with_caller(agent("parent"), rpc.handle(methods::CONTROL_NATIVE_CHILD, params)).await;
+        assert!(matches!(denied, Err(RpcError::Failed(error)) if error.contains("Only the person")));
+        let idle = value(rpc.handle(methods::CONTROL_NATIVE_CHILD, json!({
+            "chatId":"parent", "childRef":"parent--sub--worker", "action":"available"
+        })).await.unwrap());
+        assert_eq!(idle["available"], false);
         core.sessions.shutdown().await;
     }
 

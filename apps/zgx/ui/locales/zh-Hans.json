@@ -3144,6 +3144,10 @@
       "unreachable": "无法连接到{host}——连接恢复后将发送消息。"
     },
     "lane_tab": {
+      "worker_message": "给工作代理发送消息",
+      "worker_send": "发送",
+      "worker_stop": "停止工作代理",
+      "worker_error": "操作失败，请查看工作代理的对话。",
       "subagent": "子智能体",
       "side_chat": "侧边对话",
       "placeholder": "询问侧边对话…",
