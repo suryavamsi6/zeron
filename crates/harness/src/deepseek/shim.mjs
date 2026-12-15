@@ -1,10 +1,10 @@
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
-import { dirname, resolve, join, isAbsolute } from 'node:path';
+import { dirname, resolve, join, isAbsolute, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
-import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, mkdtemp, rm, realpath } from 'node:fs/promises';
 
 const VERSION = '0.2.2-rc.3';
 const models = new Set(['deepseek-flash', 'deepseek-v4-pro']);
@@ -396,7 +396,37 @@ async function start(config) {
   const capabilities = !title && config.controlSource
     ? await harness.client.request('zeron/capabilities', {}, 5000).catch(() => null)
     : null;
+  const folder = config.resume && !title ? await resumedFolderNotice(config.cwd) : undefined;
+  if (stopped) return;
   send({ type: 'ready', sessionId: session.id, childControl: capabilities?.childControl === true });
+  if (folder) send({ type: 'notice', kind: 'workingDirectory', text: folder + '\n\n' });
+}
+
+// This RPC can create a session, so never probe before resume succeeds. Its
+// result is display-only: keep the host's project, policy and MCP roots intact.
+async function resumedFolderNotice(project) {
+  try {
+    const { cwd } = await harness.client.request('session/working-directory/get', { sessionId: session.id }, 3000);
+    if (typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.includes('\0')) return;
+    const root = await realpath(project);
+    const path = relative(root, cwd);
+    const fromProject = relative(project, cwd);
+    if (!path || !fromProject) return;
+    // Never send an external absolute path (including a different drive) to
+    // the chat, or read an external target just to decorate a status message.
+    const outside = 'DeepSeek resumed outside the Zeron project. The project has not changed.';
+    const external = part => isAbsolute(part) || part === '..' || part.startsWith('..' + sep);
+    if (external(path) && external(fromProject)) return outside;
+    const local = relative(root, await realpath(cwd));
+    if (!local) return;
+    if (external(local)) return outside;
+    if (local.length > 180 || /[\p{C}`\u2028\u2029]/u.test(local) || [...secrets].some(secret => local.includes(secret)))
+      return 'DeepSeek resumed in a project subfolder.';
+    return 'DeepSeek resumed in `./' + local.split(sep).join('/') + '`.';
+  } catch {
+    // Optional metadata only. SDK errors can include paths and stderr.
+    return undefined;
+  }
 }
 
 // The SDK reports a session its store no longer has as `session "<id>" not

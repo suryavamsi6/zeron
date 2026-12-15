@@ -171,6 +171,18 @@ pub fn harness_label(id: &str) -> String {
     .to_owned()
 }
 
+fn deepseek_options() -> Vec<ModelOption> {
+    vec![
+        option("webSearch", "Web search", &[("on", "On"), ("off", "Off")], "on"),
+        option(
+            "maxTokens",
+            "Max output tokens",
+            zeron_proto::DEEPSEEK_OUTPUT_PRESETS,
+            "default",
+        ),
+    ]
+}
+
 pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
     let service_tier = || {
         vec![option(
@@ -187,14 +199,14 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
                 "DeepSeek V4.1 Flash",
                 "DeepSeek's default multimodal coding model",
                 &["minimal", "low", "high", "max"],
-                vec![option("webSearch", "Web search", &[("on", "On"), ("off", "Off")], "on")],
+                deepseek_options(),
             ),
             model(
                 "deepseek-v4-pro",
                 "DeepSeek V4 Pro",
                 "DeepSeek's larger coding model",
                 &["minimal", "low", "high", "max"],
-                vec![option("webSearch", "Web search", &[("on", "On"), ("off", "Off")], "on")],
+                deepseek_options(),
             ),
         ],
         "grok" => vec![model(
@@ -739,6 +751,18 @@ mod tests {
             "gpt-6.1-sol"
         );
         assert!(cache.models("dev/mac", "grok").is_none());
+    }
+
+    #[test]
+    fn deepseek_fallback_offers_both_chat_controls() {
+        let models = fallback_models("deepseek");
+        assert!(!models.is_empty());
+        for model in models {
+            assert!(model.options.iter().any(|o| o.id == "webSearch"));
+            let output = model.options.iter().find(|o| o.id == "maxTokens").unwrap();
+            assert_eq!(output.default_choice, "default");
+            assert!(output.choices.iter().any(|c| c.id == "4096"));
+        }
     }
 
     #[test]

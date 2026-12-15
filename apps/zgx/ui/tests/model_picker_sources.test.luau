@@ -219,3 +219,52 @@ test("DeepSeek shared models preserve provider identities on search and selectio
 	expect(app:state("test_picker_model")).to_be(go)
 	expect(app:error()).to_be(nil)
 end)
+
+test("DeepSeek output limits can be changed and reset without changing web search", function()
+	local app = mount("picker_sources_fixture.luau")
+	app:resize(760, 760)
+	settle(app)
+	local models = table.clone(app:state("test_picker_models") :: { any })
+	local id = "deepseek/deepseek-flash"
+	table.insert(models, {
+		harness = "deepseek",
+		value = id,
+		label = "DeepSeek V4.1 Flash",
+		options = {
+			{ id = "webSearch", label = "Web search", default = "on", choices = { { id = "on", label = "On" }, { id = "off", label = "Off" } } },
+			{ id = "maxTokens", label = "Max output tokens", default = "default", choices = {
+				{ id = "default", label = "Model default" },
+				{ id = "2048", label = "2,048" },
+				{ id = "4096", label = "4,096" },
+				{ id = "8192", label = "8,192" },
+				{ id = "16384", label = "16,384" },
+				{ id = "32768", label = "32,768" },
+			} },
+		},
+	})
+	app:set_state("test_picker_models", models)
+	app:set_state("test_picker_model", id)
+	settle(app)
+	app:click('role:button "Model"')
+	settle(app)
+	app:click('role:button "Web search"')
+	settle(app)
+	app:click('role:option ~"Off"')
+	settle(app)
+	app:click('role:button "Max output tokens"')
+	settle(app)
+	app:click('role:option ~"4,096"')
+	settle(app)
+	local selected = app:state("test_picker_options") :: { [string]: string }
+	expect(selected.maxTokens).to_be("4096")
+	expect(selected.webSearch).to_be("off")
+	expect(app:has('role:button "Max output tokens" >> ~"4,096"')).to_be(true)
+	app:click('role:button "Max output tokens"')
+	settle(app)
+	app:click('role:option ~"Model default"')
+	settle(app)
+	local reset = app:state("test_picker_options") :: { [string]: string }
+	expect(reset.maxTokens).to_be(nil)
+	expect(reset.webSearch).to_be("off")
+	expect(app:error()).to_be(nil)
+end)

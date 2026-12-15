@@ -99,7 +99,8 @@ async function runtime(t, options = {}) {
     ...(options.localProfile ? { localProfile: true, sharedHome: true, provider: options.provider, catalogOnly: options.catalogOnly, carrierSource: await readFile(resolve(here, '../src/deepseek/carrier.mjs'), 'utf8') } : {}),
     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
     ...(options.plan === true ? { plan: true } : {}),
-    ...(options.title ? { title: true, systemPrompt: options.systemPrompt, maxTokens: options.maxTokens } : {}) });
+    ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+    ...(options.title ? { title: true, systemPrompt: options.systemPrompt } : {}) });
   if (options.catalogOnly || options.launch?.commandsOnly) child.stdin.end();
   return { home, send, next, frames, seen, exited };
 }
@@ -289,6 +290,21 @@ test('published SDK forwards a supervised subagent descriptor, transcript and co
   assert.ok(requests.every(r => r.key === 'synthetic-not-live' && r.path === '/anthropic/v1/messages'));
 });
 
+test('DeepSeek output token limit reaches the provider on every turn of a chat', async t => {
+  const { requests, baseURL } = await mockModel(t);
+  const peer = await runtime(t, { realRuntime: true, baseURL, maxTokens: 4096 });
+  await peer.next('ready');
+  for (const prompt of ['Return the marker', 'Repeat the marker']) {
+    peer.send({ type: 'prompt', prompt });
+    assert.equal((await peer.next('done')).finalResponse, 'SDK_RUNTIME_OK');
+  }
+  const turns = requests.filter(request => request.path.endsWith('/messages'));
+  assert.deepEqual(turns.map(turn => turn.input.max_tokens), [4096, 4096]);
+  const usage = peer.frames.filter(f => f.method === 'session.event' && f.params.event.type === 'assistant/message')
+    .map(f => f.params.event.data.usage);
+  assert.deepEqual(usage.map(u => [u.inputTokens, u.outputTokens]), [[10, 3], [10, 3]]);
+});
+
 test('a title run boots sdk-minimal with no tools, the title system prompt, and the token cap', async t => {
   const { requests, baseURL } = await mockModel(t);
   const peer = await runtime(t, { realRuntime: true, baseURL, title: true, systemPrompt: 'TITLE_SYS', maxTokens: 32 });
@@ -372,6 +388,24 @@ test('actual SDK forwards approvals and denies dismissal', async t => {
   assert.ok(peer.frames.some(f => f.params?.event?.type === 'tool/result' && f.params.event.data.message.isError));
 });
 
+test('SDK withdrawal uses the same private id and a late answer cannot reach another question', async t => {
+  const peer = await runtime(t);
+  await peer.next('ready');
+  peer.send({ type: 'prompt', prompt: 'question-cancel' });
+  const requests = [await peer.next('request'), await peer.next('request')];
+  const old = requests.find(q => q.params.requestId === 'old');
+  const live = requests.find(q => q.params.requestId === 'live');
+  assert.notEqual(old.id, live.id);
+  const answer = (id, custom) => peer.send({ type: 'answer', id, result: { answers: [{ id: 'choice', selected: [], custom }] } });
+  answer(live.id, 'live');
+  assert.equal((await peer.next('requestCancelled')).id, old.id);
+  const next = await peer.next('request');
+  assert.equal(next.params.requestId, 'new');
+  answer(old.id, 'stale');
+  answer(next.id, 'new');
+  assert.equal((await peer.next('done')).finalResponse, 'reply:question-cancel');
+});
+
 test('actual SDK answers native structured questions', async t => {
   const peer = await runtime(t);
   await peer.next('ready');
@@ -411,6 +445,55 @@ test('actual SDK stops by shutdown and resumes the saved identity in a fresh run
   const promptAt = second.frames.findIndex(f => f.type === 'notification' && f.params?.event?.type === 'turn/start');
   assert.ok(leaveAt >= 0 && promptAt >= 0 && leaveAt < promptAt,
     'plan mode is left before the prompt reaches the model');
+});
+
+test('published SDK resumes in its persisted subfolder without changing the project or sending a prompt', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'zeron-deepseek-cwd-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { requests, baseURL } = await mockModel(t, { toolCalls: [
+    { name: 'working_directory', input: { cd: 'nested folder' } },
+  ] });
+  const options = { home, realRuntime: true, nativeControl: true, baseURL };
+  const first = await runtime(t, options);
+  await mkdir(join(home, 'workspace', 'nested folder'));
+  await first.next('ready');
+  first.send({ type: 'prompt', prompt: 'Change working directory' });
+  const approval = await first.next('request');
+  assert.equal(approval.params.toolName, 'working_directory');
+  first.send({ type: 'answer', id: approval.id, result: { outcome: 'allowed-once' } });
+  assert.equal((await first.next('done')).finishReason, 'completed');
+  first.send({ type: 'stop' });
+  await first.next('stopped');
+  assert.equal((await first.exited).code, 0);
+  const before = requests.length;
+  const second = await runtime(t, { ...options, resume: true });
+  assert.equal((await second.next('ready')).sessionId, 'session-1');
+  const notice = await second.next('notice');
+  assert.equal(notice.kind, 'workingDirectory');
+  assert.equal(notice.text, 'DeepSeek resumed in `./nested folder`.\n\n');
+  assert.equal(requests.length, before);
+  second.send({ type: 'prompt', prompt: 'Continue' });
+  assert.equal((await second.next('done')).finalResponse, 'SDK_RUNTIME_OK');
+  assert.equal(second.seen.filter(type => type === 'notice').length, 1);
+  assert.ok(!JSON.stringify(requests.at(-1).input).includes(notice.text.trim()));
+});
+
+test('resumed folder notices hide external paths and tolerate unavailable metadata', async t => {
+  for (const sessionId of ['cwd-outside', 'cwd-error', 'cwd-root', 'cwd-secret']) {
+    const home = await mkdtemp(join(tmpdir(), 'zeron-deepseek-cwd-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    await writeFile(join(home, sessionId + '.fixture'), '');
+    if (sessionId === 'cwd-secret') await mkdir(join(home, 'workspace', 'synthetic-not-live'), { recursive: true });
+    const peer = await runtime(t, { home, sessionId, resume: true });
+    await peer.next('ready');
+    peer.send({ type: 'prompt', prompt: 'continued' });
+    assert.equal((await peer.next('done')).finalResponse, 'reply:continued');
+    const notices = peer.frames.filter(f => f.type === 'notice');
+    if (sessionId === 'cwd-outside') assert.match(notices[0].text, /outside the Zeron project/);
+    else if (sessionId === 'cwd-secret') assert.match(notices[0].text, /project subfolder/);
+    else assert.equal(notices.length, 0);
+    assert.doesNotMatch(JSON.stringify(notices), /private|synthetic-not-live/);
+  }
 });
 
 test('a failed /plan off stops a resumed start before any prompt', async t => {

@@ -158,7 +158,7 @@ pub(super) async fn discover(root: &Path) -> Option<Vec<Model>> {
                     name: row.name,
                 }),
                 reasoning_levels: vec![],
-                options: vec![web_search_option()],
+                options: options::catalog(),
                 default: false,
             })
             .collect(),
