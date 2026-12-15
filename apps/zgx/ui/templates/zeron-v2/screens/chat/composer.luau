@@ -145,7 +145,7 @@ local function Composer(): Node
 				if was:peek() ~= nil then
 					local d = defaults:peek()
 					for _, k in FIELDS do
-						local v = (d :: any)[k]
+						local v = if k == "options" then shared.inherited_options(d.options) else (d :: any)[k]
 						if v == nil then
 							v = NONE[k]
 						end
@@ -186,6 +186,8 @@ local function Composer(): Node
 					local v = (s :: any)[k]
 					if DRAFTED[k] and pick[k] ~= nil then
 						v = pick[k]
+					elseif k == "options" and v == nil then
+						v = shared.inherited_options(options:peek())
 					end
 					if v ~= nil and not equal(locals[k]:peek(), v) then
 						locals[k]:set(v)
@@ -275,7 +277,7 @@ local function Composer(): Node
 			local d = table.clone(defaults:peek()) :: any
 			local changed = false
 			for _, k in FIELDS do
-				local v = picked[k]
+				local v = if k == "options" then shared.inherited_options(picked[k]) else picked[k]
 				if not equal(d[k], v) then
 					d[k] = v
 					changed = true

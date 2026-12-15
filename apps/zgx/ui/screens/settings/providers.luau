@@ -201,9 +201,18 @@ local function engine_params(params: { [string]: any }): { [string]: any }
 	return params
 end
 
+-- A stale read or save from another device must never enable Pi delegation.
+local subagent_request = 0
+local saving_subagents = ui.state("settings_saving_subagents", false)
 local function load_subagents()
+	subagent_request += 1
+	local request, device = subagent_request, shown_device()
+	subagents:set(nil)
+	saving_subagents:set(false)
 	host.call("settings.engine", { method = "GetNativeSubagents", params = engine_params({}) }):after(function(v: any)
-		subagents:set({ switchable = v.switchable or {}, off = v.off or {} })
+		if request == subagent_request and shown_device() == device and v then
+			subagents:set({ switchable = v.switchable or {}, off = v.off or {} })
+		end
 	end, function() end)
 end
 
@@ -631,7 +640,8 @@ local function settings_dialog(): Node
 		local s = subagents:get()
 		local c = code_modes:get()
 		if a then
-			native:set(not (s ~= nil and table.find(s.off, a.id) ~= nil))
+			local supported = s ~= nil and table.find(s.switchable, a.id) ~= nil
+			native:set((a.id ~= "pi" or supported) and not (s ~= nil and table.find(s.off, a.id) ~= nil))
 			code_mode:set(c ~= nil and table.find(c.enabled, a.id) ~= nil)
 			policy:set((a :: any).update_policy or "notify")
 		end
@@ -757,26 +767,43 @@ local function settings_dialog(): Node
 						return if switchable() then 1 else "$zeron.disabled"
 					end,
 					disabled = function()
-						return not switchable()
+						return not switchable() or saving_subagents:get()
 					end,
 					ds.Settings.Row {
 						label = ui.t("settings.providers.native_subagents.label"),
-						description = ui.t("settings.providers.native_subagents.description"),
+						description = function(): string
+							local a = agent()
+							if a and a.id == "pi" then
+								return if switchable() then ui.t("settings.providers.native_subagents.pi"):get()
+									else ui.t("settings.providers.native_subagents.pi_unavailable"):get()
+							end
+							return ui.t("settings.providers.native_subagents.description"):get()
+						end,
 						control = ds.Switch {
 							value = native,
 							label = ui.t("settings.providers.native_subagents.label"),
 							on_change = function(on: boolean)
 								local a = agent()
-								if not a then
+								if not a or not switchable() or saving_subagents:peek() then
+									native:set(not on)
 									return
 								end
-								host.call("settings.engine", { method = "SetNativeSubagents", params = engine_params({ harness = a.id, enabled = on }) }):after(function(v: any)
+								local request, device = subagent_request, shown_device()
+								saving_subagents:set(true)
+								local function saved(v: any)
+									if request ~= subagent_request or shown_device() ~= device then
+										return
+									end
+									saving_subagents:set(false)
 									if v and v.switchable then
 										subagents:set({ switchable = v.switchable, off = v.off or {} })
+									else
+										native:set(not on)
+										toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
 									end
-								end, function()
-									native:set(not on)
-									toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
+								end
+								host.call("settings.engine", { method = "SetNativeSubagents", params = engine_params({ harness = a.id, enabled = on }) }):after(saved, function()
+									saved(nil)
 								end)
 							end,
 						},

@@ -75,6 +75,13 @@ pub(crate) fn join_retry_jitter() -> std::time::Duration {
     std::time::Duration::from_millis(u64::from(nanos) % 500)
 }
 
+/// Worker grants and automatic delegation do not transfer to a child chat.
+pub(crate) fn clear_pi_worker_options(options: &mut serde_json::Map<String, serde_json::Value>) {
+    options.remove("pi_workers_enabled");
+    options.remove("pi_workers_chat");
+    options.remove("pi_delegation");
+}
+
 fn new_projectless_cwd(
     chat_id: &str,
     requested: Option<&str>,
@@ -866,7 +873,7 @@ impl WorkspaceHost {
         space_id: Option<&str>,
         device_id: Option<&str>,
         host: Option<&str>,
-        config: Option<ChatConfig>,
+        mut config: Option<ChatConfig>,
         cwd: Option<String>,
         parent_chat_id: Option<String>,
         child_kind: Option<zeron_proto::ChildKind>,
@@ -904,6 +911,11 @@ impl WorkspaceHost {
             None => cwd.unwrap_or_default(),
         };
         let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
+        if parent.is_some()
+            && let Some(config) = &mut config
+        {
+            clear_pi_worker_options(&mut config.model_options);
+        }
         self.mutate(|doc| {
             doc.upsert_chat(&Chat {
                 id: chat_id.to_string(),

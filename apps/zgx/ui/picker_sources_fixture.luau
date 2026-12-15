@@ -36,6 +36,7 @@ return ui.column {
 	ModelPicker {
 		model = ui.state("test_picker_model", "pi/openai-codex/gpt-5.5" :: string?),
 		effort = ui.state("test_picker_effort", "medium" :: string?),
+		options = ui.state("test_picker_options", {} :: { [string]: string }),
 		favorites = ui.state("test_picker_favorites", {} :: { [string]: boolean }),
 		open_with = ui.state("test_picker_open", 0),
 		harnesses = HARNESSES,

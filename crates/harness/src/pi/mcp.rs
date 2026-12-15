@@ -5,7 +5,7 @@ use crate::{HarnessError, process::Command, scratch::ScratchDir};
 
 const CONFIG_FILE_SENTINEL: &str = "const CONFIG_FILE = null;";
 
-fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]

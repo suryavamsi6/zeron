@@ -133,6 +133,7 @@ impl SessionsEngine {
             self.warm_stop(chat_id).await;
             return Ok(WarmOutcome::Unsupported);
         }
+        super::strip_pi_worker_grant(&mut request);
         request.harness = Some(harness_id);
         request.code_mode = self.inner.registry.code_mode(harness_id);
         request.zeron_mcp_only = self.inner.zeron_mcp_only(harness_id);

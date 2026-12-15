@@ -51,7 +51,7 @@ pub(super) async fn models(process: &mut Process) -> Result<Vec<Model>, HarnessE
             }),
             description: Some(provider.into()),
             reasoning_levels: levels(&supported),
-            options: thinking_option(&supported),
+            options: options(&supported),
         });
         backlog.clear();
     }
@@ -100,6 +100,25 @@ pub(crate) fn provider_name(id: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+pub(super) fn options(data: &Value) -> Vec<ModelOption> {
+    let mut choices = thinking_option(data);
+    choices.push(ModelOption {
+        id: "pi_delegation".into(),
+        label: "Delegation".into(),
+        default_choice: "manual".into(),
+        choices: vec![
+            ModelOptionChoice {
+                id: "manual".into(),
+                label: "Manual".into(),
+            },
+            ModelOptionChoice {
+                id: "auto".into(),
+                label: "Auto".into(),
+            },
+        ],
+    });
+    choices
 }
 fn thinking_option(data: &Value) -> Vec<ModelOption> {
     if !data["levels"]

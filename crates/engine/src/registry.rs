@@ -1668,11 +1668,17 @@ mod tests {
         test_slot(&registry, HarnessId::ClaudeCode, true);
         test_slot(&registry, HarnessId::Codex, true);
         test_slot(&registry, HarnessId::Opencode, true);
+        test_slot(&registry, HarnessId::Pi, true);
         assert!(registry.native_subagents(HarnessId::ClaudeCode));
+        assert!(registry.native_subagents(HarnessId::Pi));
         assert_eq!(
             registry.native_subagent_settings().switchable,
-            vec![HarnessId::ClaudeCode]
+            vec![HarnessId::ClaudeCode, HarnessId::Pi]
         );
+        registry.set_native_subagents(HarnessId::Pi, false).unwrap();
+        assert!(!registry.native_subagents(HarnessId::Pi));
+        assert!(registry.native_subagents(HarnessId::ClaudeCode));
+        registry.set_native_subagents(HarnessId::Pi, true).unwrap();
         assert!(
             registry
                 .set_native_subagents(HarnessId::Codex, false)

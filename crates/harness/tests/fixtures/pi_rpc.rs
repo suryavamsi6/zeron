@@ -104,6 +104,12 @@ fn main() {
             ),
             "prompt" => {
                 let mut text = v["message"].as_str().unwrap_or("").to_owned();
+                if text == "native-worker-launch" {
+                    let attached = args.windows(2).any(|arg| {
+                        arg[0] == "--extension" && std::path::Path::new(&arg[1]).is_file()
+                    });
+                    text = format!("native-worker-launch:{attached}");
+                }
                 if text == "env" {
                     text = format!("env:{}", std::env::var_os("CLAUDECODE").is_some());
                 }

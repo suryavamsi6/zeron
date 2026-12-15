@@ -1559,8 +1559,10 @@
       },
       "native_subagents": {
         "label": "原生子智能体",
-        "terms": "子智能体 委派 侧边对话 任务 创建 subagent delegate side chats tasks spawn",
-        "description": "关闭时，通过侧边对话委派任务。"
+        "terms": "子智能体 委派 侧边对话 任务 创建 subagent delegate side chats tasks spawn Pi 自动 手动 探索 审查 规划",
+        "description": "关闭时，通过侧边对话委派任务。",
+        "pi": "使用只读的探索、审查和规划子智能体。在模型菜单中，手动模式先征求许可，自动模式由 Pi 在当前对话中决定。子智能体会额外调用模型。关闭此项后两种模式均不生效。",
+        "pi_unavailable": "此引擎不支持 Pi 子智能体。"
       },
       "code_mode": {
         "label": "代码模式",
@@ -3139,6 +3141,12 @@
       "unreachable": "无法连接到{host}——连接恢复后将发送消息。"
     },
     "lane_tab": {
+      "worker_message": "给工作代理发送消息",
+      "worker_send": "发送",
+      "worker_stop": "停止工作代理",
+      "worker_interrupted": "已中断",
+      "worker_failed": "失败",
+      "worker_error": "操作失败，请查看工作代理的对话。",
       "subagent": "子智能体",
       "side_chat": "侧边对话",
       "placeholder": "询问侧边对话…",

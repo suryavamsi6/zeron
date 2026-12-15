@@ -889,6 +889,11 @@ impl Agents {
         {
             return Err(Refused::new(reason::BAD_CALL, "A plugin changes a chat's model on its own provider only"));
         }
+        if args.get("options").and_then(Json::as_object).is_some_and(|options| {
+            ["pi_delegation", "pi_workers_enabled", "pi_workers_chat"].iter().any(|key| options.contains_key(*key))
+        }) {
+            return Err(Refused::new(reason::BAD_CALL, "Only the person can configure native Pi delegation"));
+        }
         let models = self.read_models(config.harness).await?;
         let model_id = args
             .get("model")

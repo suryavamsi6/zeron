@@ -185,14 +185,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             diff_ref: diff_ref.clone(),
             diff_stats: diff_stats.as_ref().map(serde_json::to_value).transpose()?,
             subagent_ref: subagent_ref.clone(),
-            subagent_status: subagent_status.map(|s| {
-                match s {
-                    SubagentStatus::Running => "running",
-                    SubagentStatus::Done => "done",
-                    SubagentStatus::Failed => "failed",
-                }
-                .to_owned()
-            }),
+            subagent_status: subagent_status.map(|s| s.as_str().to_owned()),
             subagent_tail: subagent_tail.clone(),
             preview_paths: (!preview_paths.is_empty()).then(|| preview_paths.clone()),
             exit_code: *exit_code,
@@ -284,6 +277,7 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                     "running" => Some(SubagentStatus::Running),
                     "done" => Some(SubagentStatus::Done),
                     "failed" => Some(SubagentStatus::Failed),
+                    "interrupted" => Some(SubagentStatus::Interrupted),
                     _ => None,
                 }),
                 subagent_tail: p.subagent_tail,
@@ -2881,7 +2875,7 @@ mod tests {
         } = &mut part
         {
             *subagent_ref = Some("c1--sub--call_alpha".into());
-            *subagent_status = Some(SubagentStatus::Running);
+            *subagent_status = Some(SubagentStatus::Interrupted);
             *subagent_tail = Some("scanning".into());
         }
         w.sync(std::slice::from_ref(&part)).unwrap();
@@ -2894,7 +2888,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(subagent_ref.as_deref(), Some("c1--sub--call_alpha"));
-                assert_eq!(subagent_status, &Some(SubagentStatus::Running));
+                assert_eq!(subagent_status, &Some(SubagentStatus::Interrupted));
                 assert_eq!(subagent_tail.as_deref(), Some("scanning"));
             }
             other => panic!("{other:?}"),

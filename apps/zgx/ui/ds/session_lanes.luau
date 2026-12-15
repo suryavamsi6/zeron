@@ -83,6 +83,9 @@ local function lane(props: {
 		ui.text { props.name, literal = true, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm", color = "$text.primary" },
 		ui.text {
 			function(): string
+				if props.kind() == "interrupted" then
+					return locale.s("chat.lane_tab.worker_interrupted")
+				end
 				local at = props.at()
 				return if at then status.ago(status.since(at)) else ""
 			end,
@@ -154,7 +157,7 @@ return ui.component(function(props: Props): Node
 		for _, s in props.subagents() do
 			if s.status == "running" then
 				table.insert(running, s)
-			elseif s.status == "done" or s.status == "failed" then
+			elseif s.status == "done" or s.status == "failed" or s.status == "interrupted" then
 				table.insert(finished, 1, s)
 			else
 				table.insert(quiet, s)

@@ -51,10 +51,33 @@ and iOS uses a multiline editor. Timeouts and interruption remove pending
 questions. Notifications appear in the transcript. Terminal-only extension UI
 such as widgets and custom TUI components is not rendered.
 
-Zeron's existing delegation uses a temporary MCP bridge loaded with
-`--extension`. Tools and chat identity retain the existing engine contract;
-no Pi subagent extension is installed. Image attachments are sent as native
-image blocks; image-only tool results do not yet render inline in Zeron.
+Image attachments are sent as native image blocks; image-only tool results
+do not yet render inline in Zeron.
+
+## Native workers
+
+[Zeron Pi Workers](../crates/harness/src/pi/zeron-pi-workers/README.md) is a
+Pi package bundled with the harness, separate from the temporary MCP bridge
+used for side chats. No global installation is made. Enable **Native
+subagents** for Pi under Settings → Providers. Choose **Delegation → Manual**
+(confirm launches, the default) or opt into **Auto** for independent work in
+that chat. Disabling the provider switch overrides the catalog choice on
+subsequent launches. Existing side-chat delegation remains separate.
+
+For example: “Use an Explorer to trace this flow and a Reviewer to identify
+missing tests, then reconcile their findings.” Explorer, Reviewer and Planner
+use the parent model in separate read-only Pi processes with bounded work,
+not separate OS sandboxes. The package README covers limitations, testing in
+standalone Pi, and continuation via the parent's `pi_send_input` tool.
+
+The host grants the bundled extension only to eligible root chats. Each
+launch receives private temporary configuration. Child messages and tool
+events are tagged with the original worker ID and folded into Zeron's existing
+Subagents documents. The parent gets a short result; a child completes only
+on its own terminal event. Live per-child controls use a separate authenticated
+loopback stream, not slash commands in the conversation. The resumed worker
+keeps its original ID; a missing session fails rather than silently starting
+over. Restarting the app does not restart abandoned work.
 
 Validation:
 

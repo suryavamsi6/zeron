@@ -194,6 +194,32 @@ pub enum SubagentStatus {
     Running,
     Done,
     Failed,
+    Interrupted,
+}
+
+impl SubagentStatus {
+    pub fn from_completion(tool_id: &str, status: zeron_proto::DoneStatus) -> Self {
+        use zeron_proto::DoneStatus;
+        // Match the Pi adapter's issued worker IDs. Other integrations keep
+        // their existing classification of cancellations.
+        let pi = tool_id.strip_prefix("pi_worker_").is_some_and(|id| {
+            id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+        match status {
+            DoneStatus::Errored => Self::Failed,
+            DoneStatus::Interrupted if pi => Self::Interrupted,
+            _ => Self::Done,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -633,10 +659,9 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
             event,
         } => {
             let status = match event.as_ref() {
-                AgentEvent::Done { status, .. } => Some(match status {
-                    zeron_proto::DoneStatus::Errored => SubagentStatus::Failed,
-                    _ => SubagentStatus::Done,
-                }),
+                AgentEvent::Done { status, .. } => {
+                    Some(SubagentStatus::from_completion(parent_tool_use_id, *status))
+                }
                 AgentEvent::UserMessage { .. } | AgentEvent::Steered { .. } => {
                     Some(SubagentStatus::Running)
                 }
@@ -656,7 +681,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                         Some(s) => *subagent_status = Some(s),
                         None if !matches!(
                             subagent_status,
-                            Some(SubagentStatus::Done) | Some(SubagentStatus::Failed)
+                            Some(SubagentStatus::Done | SubagentStatus::Failed | SubagentStatus::Interrupted)
                         ) =>
                         {
                             *subagent_status = Some(SubagentStatus::Running);
@@ -1986,6 +2011,62 @@ mod tests {
             }
         ));
         assert_eq!(parts.len(), 1);
+    }
+
+    #[test]
+    fn pi_worker_interruption_is_terminal_but_a_new_assignment_reactivates_it() {
+        use zeron_proto::DoneStatus;
+        let mut parts = Vec::new();
+        let id = "pi_worker_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let event = |event| AgentEvent::Subagent {
+            parent_tool_use_id: id.into(),
+            event: Box::new(event),
+        };
+        let done = |status| AgentEvent::Done {
+            status,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        let chip = |parts: &[MessagePart]| match &parts[0] {
+            MessagePart::Tool { subagent_status, .. } => *subagent_status,
+            _ => None,
+        };
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::ToolCall {
+                id: id.into(),
+                call: ToolCall::Unknown {
+                    name: "Agent: Reviewer".into(),
+                    input: None,
+                },
+            },
+        );
+        fold_event_into_parts(&mut parts, &event(done(DoneStatus::Interrupted)));
+        fold_event_into_parts(
+            &mut parts,
+            &event(AgentEvent::TextDelta {
+                text: "late flush".into(),
+            }),
+        );
+        assert_eq!(chip(&parts), Some(SubagentStatus::Interrupted));
+        fold_event_into_parts(
+            &mut parts,
+            &event(AgentEvent::UserMessage {
+                text: "follow-up".into(),
+            }),
+        );
+        assert_eq!(chip(&parts), Some(SubagentStatus::Running));
+        fold_event_into_parts(&mut parts, &event(done(DoneStatus::Errored)));
+        assert_eq!(chip(&parts), Some(SubagentStatus::Failed));
+        assert_eq!(
+            SubagentStatus::from_completion("toolu_claude", DoneStatus::Interrupted),
+            SubagentStatus::Done
+        );
+        assert_eq!(
+            SubagentStatus::from_completion("pi_worker_forged", DoneStatus::Interrupted),
+            SubagentStatus::Done
+        );
     }
 
     #[test]

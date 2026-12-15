@@ -68,6 +68,79 @@ fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> Se
 }
 
 #[tokio::test]
+async fn new_and_forked_side_chats_do_not_inherit_pi_delegation_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = EngineCore::assemble(
+        dir.path(),
+        Arc::new(HarnessRegistry::new()),
+        HarnessId::Pi,
+        None,
+    )
+    .unwrap();
+    let config = serde_json::from_value::<zeron_proto::ChatConfig>(serde_json::json!({
+        "harness": "pi", "model": "keep-model", "sandbox": "read-only", "modelOptions": {
+            "pi_delegation": "auto", "pi_workers_enabled": "on", "pi_workers_chat": "main",
+            "pi_thinking": "off"
+        }
+    }))
+    .unwrap();
+    core.workspace
+        .create_chat(
+            "main",
+            None,
+            Some(&core.device_id),
+            Some(config.clone()),
+            None,
+        )
+        .unwrap();
+    core.doc_host
+        .open("main")
+        .unwrap()
+        .doc()
+        .push_message(&message(
+            "a1",
+            MessageRole::Assistant,
+            "Ready for a fork",
+            MessageStatus::Complete,
+        ))
+        .unwrap();
+    core.workspace
+        .create_chat_with_parent(
+            "fresh",
+            None,
+            Some(&core.device_id),
+            Some(config.clone()),
+            None,
+            Some("main".into()),
+        )
+        .unwrap();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let fork = client
+        .call_as::<zeron_proto::Chat>(
+            methods::FORK_SIDE_CHAT,
+            serde_json::json!({
+                "chatId":"fork", "sourceChatId":"main", "targetDeviceId":core.device_id
+            }),
+        )
+        .await
+        .unwrap();
+    for child in [
+        core.workspace.chat_config("fresh").unwrap(),
+        fork.config.unwrap(),
+    ] {
+        assert_eq!(child.harness, HarnessId::Pi);
+        assert_eq!(child.model.as_deref(), Some("keep-model"));
+        assert_eq!(child.sandbox, SandboxLevel::ReadOnly);
+        assert_eq!(
+            serde_json::json!(child.model_options),
+            serde_json::json!({"pi_thinking":"off"})
+        );
+    }
+    assert_eq!(core.workspace.chat_config("main").unwrap(), config);
+    core.sessions.shutdown().await;
+}
+
+#[tokio::test]
 async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_session() {
     let dir = tempfile::tempdir().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));

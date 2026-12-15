@@ -1153,7 +1153,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 			if agent
 				then ui.switch(function(): string
 					local r = row:get()
-					return if not r.ended then r.state or "working" elseif r.failed then "failed" else "done"
+					return if not r.ended then r.state or "working" elseif r.failed then "failed" elseif r.ended == "interrupted" then "interrupted" else "done"
 				end, {
 					working = status.StatusIcon { kind = "working", size = 14 },
 					waiting = status.StatusIcon { kind = "waiting", size = 14 },
@@ -1161,6 +1161,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 					approval = status.StatusIcon { kind = "approval", size = 14 },
 					done = status.StatusIcon { kind = "done", size = 14 },
 					failed = status.StatusIcon { kind = "failed", size = 14 },
+					interrupted = Icon { name = "stop", size = 14 },
 				})
 				else Icon { name = glyph, size = 14 },
 		},
@@ -1181,7 +1182,9 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 		ui.text {
 			function(): string
 				local e = row:get().ended
-				if e then
+				if e == "interrupted" then
+					return locale.s("chat.lane_tab.worker_interrupted")
+				elseif e then
 					return e
 				end
 				local since = row:get().since

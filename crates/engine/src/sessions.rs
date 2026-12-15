@@ -7,7 +7,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use zeron_doc::{
     DocError, MessagePart, MessageRole, MessageStatus, STREAM_COMMIT_MS, SegmentWriter, SessionDoc,
-    SessionMessageEntry, fold_event_into_parts, sanitize_tool_call,
+    SessionMessageEntry, SubagentStatus, fold_event_into_parts, sanitize_tool_call,
 };
 use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 use zeron_proto::{
@@ -42,6 +42,11 @@ struct PendingInput {
 }
 
 type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
+
+fn strip_pi_worker_grant(request: &mut RunRequest) {
+    request.model_options.remove("pi_workers_enabled");
+    request.model_options.remove("pi_workers_chat");
+}
 
 fn release_deferred_inputs(
     deferred: &mut std::collections::VecDeque<(u64, AgentEvent)>,
@@ -991,6 +996,29 @@ impl SessionsEngine {
         }
     }
 
+    pub async fn control_native_child(
+        &self,
+        chat_id: &str,
+        child_ref: &str,
+        operation: Option<zeron_harness::NativeChildOperation>,
+    ) -> Result<bool, String> {
+        let child = lock(&self.inner.runs)
+            .get(chat_id)
+            .filter(|h| !h.retiring.load(std::sync::atomic::Ordering::Acquire))
+            .and_then(|h| h.turn.native_child(|id| subagent_doc_id(chat_id, id) == child_ref));
+        let Some(operation) = operation else {
+            return Ok(child.is_some());
+        };
+        let (child, sender) = child.ok_or_else(|| "This worker is not active or cannot be controlled".to_owned())?;
+        let (response, answer) = tokio::sync::oneshot::channel();
+        sender.try_send(zeron_harness::NativeChildRequest { child, operation, response })
+            .map_err(|_| "The worker controls are busy or disconnected".to_owned())?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), answer).await
+            .map_err(|_| "Timed out waiting for worker control; check the transcript".to_owned())?
+            .map_err(|_| "The worker runtime disconnected".to_owned())??;
+        Ok(true)
+    }
+
     pub fn stop_background_task(&self, chat_id: &str, task_id: &str) -> bool {
         lock(&self.inner.runs)
             .get(chat_id)
@@ -1371,6 +1399,8 @@ impl SessionsEngine {
         request.mcp = None;
         request.extra_mcp.clear();
         request.system_instructions = None;
+        // Never route or cache private Pi launch options supplied by a caller.
+        strip_pi_worker_grant(&mut request);
         request.disable_native_subagents = false;
         request.code_mode = false;
         request.zeron_mcp_only = false;
@@ -3467,7 +3497,28 @@ impl Inner {
         self.registry.zeron_mcp_only(harness_id)
     }
 
+    /// Worker grants are attached only to a verified root, never a delegated
+    /// chat, an unknown/claimed parent, a voice orchestrator, or a title probe.
+    fn stamp_pi_workers(&self, chat_id: &str, request: &mut RunRequest, side_chats_only: bool) {
+        strip_pi_worker_grant(request);
+        if side_chats_only || request.disable_native_subagents || self.side_chats_only(chat_id, HarnessId::Pi) {
+            return;
+        }
+        request.model_options.insert("pi_workers_enabled".into(), "on".into());
+        request.model_options.insert("pi_workers_chat".into(), chat_id.into());
+    }
+
     fn side_chats_only(&self, chat_id: &str, harness_id: HarnessId) -> bool {
+        if harness_id == HarnessId::Pi {
+            return !self.registry.native_subagents(harness_id)
+                || zeron_proto::voice::is_orchestrator_chat(chat_id)
+                || self.workspace().is_none_or(|ws| {
+                    ws.parent_unknown(chat_id)
+                        || ws.chat(chat_id).ok().flatten().is_none_or(|chat| {
+                            chat.parent_chat_id.is_some() || chat.child_kind.is_some()
+                        })
+                });
+        }
         !self.registry.native_subagents(harness_id)
             && self.workspace().is_none_or(|ws| {
                 !ws.parent_unknown(chat_id)
@@ -5046,13 +5097,12 @@ struct PendingSubagentFreeze {
     status: MessageStatus,
 }
 
-fn subagent_chip_update(event: &AgentEvent) -> Option<&'static str> {
+fn subagent_chip_update(parent_tool_use_id: &str, event: &AgentEvent) -> &'static str {
     match event {
-        AgentEvent::Done { status, .. } => Some(match status {
-            DoneStatus::Errored => "failed",
-            _ => "done",
-        }),
-        _ => Some("running"),
+        AgentEvent::Done { status, .. } => {
+            SubagentStatus::from_completion(parent_tool_use_id, *status).as_str()
+        }
+        _ => "running",
     }
 }
 
@@ -6062,6 +6112,9 @@ async fn drive_run(
             inner.extra_mcp_servers(Some(&extra_origin), include_managed_external_mcp);
         request.extra_mcp = extra_mcp;
         _extra_mcp_grants = extra_grants;
+    }
+    if harness_id == HarnessId::Pi {
+        inner.stamp_pi_workers(&chat_id, &mut request, side_chats_only);
     }
     let stamped_extra_mcp_key = extra_mcp_digest(&request.extra_mcp);
     if let Some(handle) = lock(&inner.runs)
@@ -7222,7 +7275,7 @@ async fn drive_run(
                     let _ = doc_ref.update_subagent_chip(
                         parent_tool_use_id,
                         None,
-                        subagent_chip_update(sub_event),
+                        Some(subagent_chip_update(parent_tool_use_id, sub_event)),
                         None,
                     );
                 }
@@ -10027,6 +10080,72 @@ mod tests {
             .as_ref()
             .map(|w| w.on.iter().map(|o| o.id.clone()).collect())
             .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn native_child_controls_are_bound_to_active_chat_and_runtime() {
+        use zeron_harness::NativeChildOperation::{Interrupt, Steer};
+        let rig = wake_rig("chat-pi-control", true).await;
+        let (tx, mut rx) = mpsc::channel(2);
+        rig.turn.enable_native_children(tx);
+        let worker = "pi_worker_11111111111111111111111111111111";
+        let sibling = "pi_worker_22222222222222222222222222222222";
+        let doc = subagent_doc_id(rig.chat, worker);
+        let other = subagent_doc_id("other", worker);
+        let sessions = &rig.core.sessions;
+        rig.turn.set_native_child_running(worker, true);
+        rig.turn.set_native_child_running(sibling, true);
+        assert!(sessions.control_native_child(rig.chat, &doc, None).await.unwrap());
+        assert!(!sessions.control_native_child("other", &doc, None).await.unwrap());
+        assert!(sessions.control_native_child(rig.chat, &other, Some(Interrupt)).await.is_err());
+        assert!(rx.try_recv().is_err());
+        let deliver = async {
+            let req = rx.recv().await.unwrap();
+            assert_eq!(req.child, worker);
+            assert!(matches!(req.operation, Steer(ref text) if text == "check again"));
+            req.response.send(Ok(())).unwrap();
+            let req = rx.recv().await.unwrap();
+            assert_eq!(req.child, worker);
+            assert!(matches!(req.operation, Interrupt));
+            req.response.send(Ok(())).unwrap();
+        };
+        let send = async {
+            assert!(sessions.control_native_child(rig.chat, &doc, Some(Steer("check again".into()))).await.unwrap());
+            assert!(sessions.control_native_child(rig.chat, &doc, Some(Interrupt)).await.unwrap());
+        };
+        tokio::join!(deliver, send);
+        rig.turn.set_native_child_running(worker, false);
+        assert!(sessions.control_native_child(rig.chat, &doc, Some(Interrupt)).await.is_err());
+        let sibling_doc = subagent_doc_id(rig.chat, sibling);
+        assert!(sessions.control_native_child(rig.chat, &sibling_doc, None).await.unwrap());
+        let (next, _rx) = mpsc::channel(2);
+        rig.turn.enable_native_children(next);
+        assert!(!sessions.control_native_child(rig.chat, &sibling_doc, None).await.unwrap());
+        rig.core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn native_child_controls_pi_grants_require_a_known_eligible_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let core = crate::EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None).unwrap();
+        core.workspace.create_chat("parent", None, Some(&core.device_id), None, None).unwrap();
+        core.workspace.create_chat_with_parent("child", None, Some(&core.device_id), None, None, Some("parent".into())).unwrap();
+        let check = |id: &str, side_chats_only: bool, allowed: bool| {
+            let mut r = request();
+            r.model_options.insert("pi_workers_enabled".into(), "on".into());
+            r.model_options.insert("pi_workers_chat".into(), "impersonated".into());
+            core.sessions.inner.stamp_pi_workers(id, &mut r, side_chats_only);
+            assert_eq!(r.model_options.get("pi_workers_enabled").and_then(serde_json::Value::as_str), allowed.then_some("on"));
+            assert_eq!(r.model_options.get("pi_workers_chat").and_then(serde_json::Value::as_str), allowed.then_some(id));
+        };
+        check("parent", false, true);
+        check("parent", true, false);
+        check("child", false, false);
+        check("unknown", false, false);
+        registry.set_native_subagents(HarnessId::Pi, false).unwrap();
+        check("parent", false, false);
+        core.sessions.shutdown().await;
     }
 
     #[tokio::test]

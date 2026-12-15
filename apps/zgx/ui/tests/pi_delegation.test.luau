@@ -1,0 +1,30 @@
+test("Pi delegation defaults to Manual, explicitly opts into Auto, and clears only its own option", function()
+	local app = mount("picker_sources_fixture.luau")
+	app:resize(760, 760)
+	app:frames(30)
+	local models = table.clone(app:state("test_picker_models") :: { any })
+	local pi = table.clone(models[1])
+	pi.options = { { id = "pi_delegation", label = "Delegation", default = "manual", choices = {
+		{ id = "manual", label = "Manual" }, { id = "auto", label = "Auto" },
+	} } }
+	models[1] = pi
+	app:set_state("test_picker_models", models)
+	app:set_state("test_picker_options", { other = "keep" })
+	app:frames(15)
+	app:click('role:button "Model"')
+	app:frames(20)
+	local choice = 'role:button "Delegation"'
+	expect(app:tree(choice)).to_contain("Manual")
+	app:click(choice)
+	app:frames(20)
+	app:click('role:option ~"Auto"')
+	app:frames(20)
+	expect(app:state("test_picker_options").pi_delegation).to_be("auto")
+	app:click(choice)
+	app:frames(20)
+	app:click('role:option ~"Manual"')
+	app:frames(20)
+	expect(app:state("test_picker_options").pi_delegation).to_be(nil)
+	expect(app:state("test_picker_options").other).to_be("keep")
+	expect(app:error()).to_be(nil)
+end)

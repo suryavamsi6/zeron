@@ -1559,8 +1559,10 @@
       },
       "native_subagents": {
         "label": "Native subagents",
-        "terms": "subagent delegate side chats tasks spawn",
-        "description": "Off, it delegates through side chats."
+        "terms": "subagent delegate side chats tasks spawn pi delegation auto manual explorer reviewer planner",
+        "description": "Off, it delegates through side chats.",
+        "pi": "Run read-only Explorer, Reviewer and Planner workers. In the model menu, Manual asks first; Auto lets Pi choose for this chat. Workers use extra model requests. Off overrides both.",
+        "pi_unavailable": "This engine doesn’t offer Pi workers."
       },
       "code_mode": {
         "label": "Code mode",
@@ -3139,6 +3141,12 @@
       "unreachable": "Can't reach {host} — messages will send when it's reachable."
     },
     "lane_tab": {
+      "worker_message": "Message worker",
+      "worker_send": "Send",
+      "worker_stop": "Stop worker",
+      "worker_interrupted": "Interrupted",
+      "worker_failed": "Failed",
+      "worker_error": "Worker request failed. Check its transcript.",
       "subagent": "Subagent",
       "side_chat": "Side chat",
       "placeholder": "Ask the side chat…",

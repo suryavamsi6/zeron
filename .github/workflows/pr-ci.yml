@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       engine: ${{ steps.paths.outputs.engine }}
+      pi-workers: ${{ steps.paths.outputs.pi-workers }}
       desktop: ${{ steps.paths.outputs.desktop }}
       native: ${{ steps.paths.outputs.native }}
       edge: ${{ steps.paths.outputs.edge }}
@@ -55,6 +56,7 @@ jobs:
           desktop_crates=(crates ':!crates/mobile' ':!crates/mobile-bindgen')
           scope ci-scripts scripts/ci scripts/tests .github/workflows
           scope engine "${rust_paths[@]}" scripts/ci/apt-install.sh scripts/ci/test-core.sh scripts/ci/nextest.toml scripts/ci/install-nextest.sh .github/actions/linux-ci .github/actions/setup-sccache
+          scope pi-workers crates/harness/src/pi
           scope desktop "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zgx scripts/ci/apt-install.sh scripts/ci/fetch-zgx-cli.sh .github/actions/setup-sccache
           windows_package_paths=(dist/windows scripts/package-windows.ps1 scripts/test-windows-installer.ps1)
           scope native "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zeron \
@@ -84,6 +86,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: needs.scope.outputs.pi-workers == 'true'
+        with:
+          node-version: '24'
+      - name: Exercise the Pi worker runtime against the local fixtures
+        if: needs.scope.outputs.pi-workers == 'true'
+        timeout-minutes: 5
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" \
+            node --test crates/harness/src/pi/zeron-pi-workers/workers.test.mjs
       - uses: ./.github/actions/linux-ci
         if: needs.scope.outputs.engine == 'true'
         with:
@@ -174,12 +186,15 @@ jobs:
           cargo test --locked --features beta --no-fail-fast --bin zeron-zgx plugins::
       - name: Fetch prebuilt zgx CLI
         run: bash scripts/ci/fetch-zgx-cli.sh
-      - name: Exercise chat actions and attachments
+      - name: Exercise chat actions, Pi workers and attachments
         working-directory: apps/zgx
         shell: bash
         run: |
           log="$RUNNER_TEMP/zgx-ui.log"
           for scenario in \
+            "Pi worker" \
+            "Pi native workers" \
+            "Pi delegation" \
             "Stop interrupts the running turn" \
             "@ lists the session's files" \
             "a file picked goes as its mention" \

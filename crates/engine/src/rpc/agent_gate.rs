@@ -18,6 +18,26 @@ fn label(chat: Option<&Chat>, id: &str) -> String {
     }
 }
 
+fn strip_pi_worker_options(config: &mut Value) {
+    if let Some(options) = config.get_mut("modelOptions").and_then(Value::as_object_mut) {
+        crate::workspace_host::clear_pi_worker_options(options);
+    }
+}
+
+fn preserve_pi_delegation(config: &mut Value, target: Option<&Chat>) {
+    strip_pi_worker_options(config);
+    if let Some(value) = target
+        .and_then(|c| c.config.as_ref())
+        .filter(|c| c.harness == zeron_proto::HarnessId::Pi)
+        .and_then(|c| c.model_options.get("pi_delegation"))
+    {
+        if !config["modelOptions"].is_object() {
+            config["modelOptions"] = json!({});
+        }
+        config["modelOptions"]["pi_delegation"] = value.clone();
+    }
+}
+
 fn refused(message: impl Into<String>) -> RpcError {
     RpcError::Failed(message.into())
 }
@@ -45,6 +65,9 @@ impl EngineRpc {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
             return Ok(params);
         };
+        if matches!(method, methods::CONTROL_NATIVE_CHILD | methods::SET_NATIVE_SUBAGENTS) {
+            return Err(refused("Only the person can directly control a native worker"));
+        }
         if matches!(
             method,
             methods::AWAIT_BACKGROUND
@@ -105,6 +128,7 @@ impl EngineRpc {
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
                     };
+                    strip_pi_worker_options(config);
                     if let Some((max_sandbox, max_access)) = calling.as_ref().and_then(|c| c.ceiling) {
                         let sandbox = serde_json::from_value(config["sandbox"].clone())
                             .unwrap_or(SandboxLevel::DangerFullAccess);
@@ -128,6 +152,11 @@ impl EngineRpc {
                 let target = params["chatId"].as_str().unwrap_or_default().to_owned();
                 let text = params["text"].as_str().unwrap_or_default();
                 params["text"] = json!(attributed(&target, text));
+                // A queued override is written back to the chat when sent. Agent
+                // messages are plain messages, never delayed settings changes.
+                if params.get("config").is_some_and(|c| !c.is_null()) {
+                    return Err(refused("An agent can't change a chat's config through the queue"));
+                }
                 Ok(params)
             }
             _ => {
@@ -142,6 +171,9 @@ impl EngineRpc {
                         request["autoApprove"] = json!(false);
                         request["mcp"] = Value::Null;
                         request["extraMcp"] = json!([]);
+                        // Neither a direct Run nor a newly created chat lets an
+                        // agent opt someone else into automatic Pi delegation.
+                        preserve_pi_delegation(request, target);
                         match target.and_then(|c| c.config.as_ref()) {
                             Some(config) => {
                                 request["harness"] = json!(config.harness);
@@ -447,6 +479,94 @@ mod tests {
         assert_eq!(stopped["stopping"], true);
         assert!(shown(&core).is_empty());
         assert_eq!(core.commands.read(&server_id).unwrap().status, "stopped");
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn native_child_controls_reject_agent_callers_before_routing() {
+        let (_temp, core) = core().await;
+        let params = json!({
+            "chatId":"parent", "childRef":"parent--sub--worker", "action":"interrupt",
+            "targetDeviceId":"another-device"
+        });
+        let rpc = core.rpc_service();
+        let denied = with_caller(agent("parent"), rpc.handle(methods::CONTROL_NATIVE_CHILD, params)).await;
+        assert!(matches!(denied, Err(zeron_rpc::RpcError::Failed(error)) if error.contains("Only the person")));
+        let idle = rpc.handle(methods::CONTROL_NATIVE_CHILD, json!({
+            "chatId":"parent", "childRef":"parent--sub--worker", "action":"available"
+        })).await.unwrap();
+        let zeron_rpc::RpcReply::Value(idle) = idle else {
+            panic!("expected an availability result");
+        };
+        assert_eq!(idle["available"], false);
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn native_child_controls_deny_agent_auto_delegation_and_malformed_controls() {
+        let (_temp, core) = core().await;
+        chat(&core, "parent", "Parent", "workspace-write", "supervised").await;
+        let rpc = core.rpc_service();
+        let settings = json!({"harness":"pi","enabled":true});
+        assert!(
+            with_caller(
+                agent("parent"),
+                rpc.handle(methods::SET_NATIVE_SUBAGENTS, settings)
+            )
+            .await
+            .is_err()
+        );
+        let options = json!({"pi_delegation":"auto", "pi_workers_chat":"other", "pi_workers_enabled":"on", "pi_thinking":"off"});
+        let created = with_caller(agent("parent"), async {
+            rpc.agent_gate(
+                methods::MUTATE,
+                json!({"op":"createChat","config":{
+                    "harness":"pi","modelOptions":options,"sandbox":"read-only"
+                }}),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            created["config"]["modelOptions"],
+            json!({"pi_thinking":"off"})
+        );
+        let run = with_caller(agent("parent"), async {
+            rpc.agent_gate(
+                methods::QUEUE_COMMAND,
+                json!({"chatId":"parent", "command":{
+                    "kind":"run", "request":{"modelOptions":options,"prompt":"go"}
+                }}),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            run["command"]["request"]["modelOptions"],
+            json!({"pi_thinking":"off"})
+        );
+        let queued = with_caller(agent("parent"), async {
+            rpc.agent_gate(
+                methods::QUEUE_MESSAGE,
+                json!({"chatId":"parent","text":"go", "config":{
+                    "harness":"pi","modelOptions":options,"sandbox":"read-only"
+                }}),
+            )
+        })
+        .await;
+        assert!(matches!(queued, Err(zeron_rpc::RpcError::Failed(error)) if error.contains("config through the queue")));
+        let too_many_bytes = "é".repeat(4_001);
+        for (action, text) in [
+            ("steer", "  "),
+            ("steer", too_many_bytes.as_str()),
+            ("interrupt", "oops"),
+            ("resume", "more"),
+        ] {
+            let error = rpc.handle(methods::CONTROL_NATIVE_CHILD, json!({
+                "chatId":"parent", "childRef":"parent--sub--worker", "action":action, "text":text
+            })).await;
+            assert!(matches!(error, Err(zeron_rpc::RpcError::BadParams(_))));
+        }
         core.sessions.shutdown().await;
     }
 

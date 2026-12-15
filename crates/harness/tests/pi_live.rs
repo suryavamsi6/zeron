@@ -360,3 +360,229 @@ async fn real_pi_steering_bursts_share_the_next_model_call() {
     );
     assert_eq!(wait_probe_lines(&calls, 3).await.len(), 3);
 }
+
+// Unlike the extension-provided model above, models.json also works in a child
+// with extension discovery disabled. No real provider credentials are needed.
+#[tokio::test]
+#[ignore = "requires Pi >= 0.85.1 and Node; uses only a loopback model"]
+async fn real_pi_workers_enforce_mode_capacity_and_independent_lifetimes() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let agent = cwd.join("agent");
+    std::fs::create_dir(&agent).unwrap();
+    std::fs::write(cwd.join("fixture.txt"), "child-only-file-content").unwrap();
+    std::fs::write(
+        agent.join("settings.json"),
+        r#"{"retry":{"enabled":false}}"#,
+    )
+    .unwrap();
+    let mut server = tokio::process::Command::new("node")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/pi-worker-model.mjs"),
+        )
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(server.stdout.take().unwrap()).lines();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), out.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .as_deref(),
+        Some("ready")
+    );
+    let harness = PiHarness::new()
+        .with_agent_dir(agent)
+        .with_session_store(cwd.join("index"));
+    let mut resume = None;
+    let mut reviewer = None;
+    for (mode, expected) in [
+        ("off", "not available"),
+        ("manual", "declined"),
+        ("auto", "parent completed"),
+        ("resume", "parent resumed"),
+        ("background", "parent firstcombined"),
+    ] {
+        let confirmations = Arc::new(AtomicUsize::new(0));
+        let asked = confirmations.clone();
+        let controls = RunControls {
+            realtime: None,
+            execution_lease: None,
+            steering: mpsc::channel(8).1,
+            interrupt: CancellationToken::new(),
+            request_input: Box::new(move |questions| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                let (tx, rx) = oneshot::channel();
+                tx.send(vec![UserInputAnswer {
+                    question_id: questions[0].id.clone(),
+                    labels: vec!["No".into()],
+                }])
+                .unwrap();
+                rx
+            }),
+            turn: Default::default(),
+        };
+        let mut req: RunRequest = serde_json::from_value(serde_json::json!({
+            "prompt": format!("probe-{mode}"), "cwd": cwd, "model":"worker-probe/mock",
+            "sandbox":"workspace-write", "autoApprove":true,
+        }))
+        .unwrap();
+        if mode != "off" {
+            req.model_options
+                .insert("pi_workers_enabled".into(), "on".into());
+        }
+        if matches!(mode, "auto" | "resume" | "background") {
+            req.model_options
+                .insert("pi_delegation".into(), "auto".into());
+        }
+        req.model_options
+            .insert("pi_workers_chat".into(), "workers-live".into());
+        req.resume = resume.take();
+        req.env.insert("PI_OFFLINE".into(), "1".into());
+        let turn = controls.turn.clone();
+        let mut stream = harness.run(req, controls).await.unwrap();
+        let events = tokio::time::timeout(Duration::from_secs(45), async {
+            use zeron_harness::{
+                NativeChildOperation::{Interrupt, Steer},
+                NativeChildRequest,
+            };
+            let mut events = Vec::new();
+            let mut acks = Vec::new();
+            while let Some(event) = stream.next().await {
+                let event = event.unwrap();
+                // Once both workers are blocked inside the model, the parent
+                // starts its first wait. Use the same controls as the desktop.
+                if mode == "auto"
+                    && acks.is_empty()
+                    && let AgentEvent::ToolCall {
+                        call:
+                            zeron_proto::ToolCall::Unknown {
+                                name,
+                                input: Some(args),
+                            },
+                        ..
+                    } = &event
+                    && name == "pi_wait_agent"
+                {
+                    let explorer = args["id"].as_str().unwrap();
+                    for op in [Steer("steer-beta".into()), Interrupt] {
+                        let stop = matches!(op, Interrupt);
+                        let (child, sender) = turn
+                            .native_child(|id| (id == explorer) == stop)
+                            .expect("both workers live");
+                        let (response, answer) = oneshot::channel();
+                        sender
+                            .send(NativeChildRequest {
+                                child,
+                                operation: op,
+                                response,
+                            })
+                            .await
+                            .unwrap();
+                        acks.push(answer);
+                    }
+                }
+                events.push(event);
+            }
+            assert_eq!(acks.len(), if mode == "auto" { 2 } else { 0 }, "{events:?}");
+            for ack in acks {
+                ack.await.unwrap().unwrap();
+            }
+            events
+        })
+        .await
+        .unwrap();
+        let parent: String = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(parent, expected, "{mode}: {events:?}");
+        assert_eq!(
+            confirmations.load(Ordering::Relaxed),
+            usize::from(mode == "manual")
+        );
+        let workers: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolCall { id, call } if call.is_subagent_spawn() => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert!(turn.native_child(|_| true).is_none());
+        if mode == "background" {
+            assert_eq!(workers.len(), 1);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(event, AgentEvent::Done { .. }))
+                    .count(),
+                1
+            );
+            continue;
+        }
+        if mode == "resume" {
+            assert!(workers.is_empty(), "do not create a second chip on resume");
+            assert!(events.iter().any(|e| matches!(e,
+                AgentEvent::Subagent {parent_tool_use_id, event}
+                if Some(parent_tool_use_id) == reviewer.as_ref() && matches!(event.as_ref(), AgentEvent::TextDelta{text} if text.contains("beta resumed"))
+            )), "{events:?}");
+            continue;
+        }
+        if mode != "auto" {
+            assert!(workers.is_empty());
+            continue;
+        }
+        assert_eq!(workers.len(), 2, "{events:?}");
+        assert_ne!(workers[0], workers[1]);
+        reviewer = Some(workers[1].to_owned());
+        for (owner, status) in workers
+            .into_iter()
+            .zip([DoneStatus::Interrupted, DoneStatus::Completed])
+        {
+            let child: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    AgentEvent::Subagent {
+                        parent_tool_use_id,
+                        event,
+                    } if parent_tool_use_id == owner => Some(event.as_ref()),
+                    _ => None,
+                })
+                .collect();
+            let terminal: Vec<_> = child
+                .iter()
+                .filter_map(|e| match e {
+                    AgentEvent::Done { status, .. } => Some(status),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(terminal, [&status], "{child:?}");
+            let saw_private_read = child.iter().any(|e| {
+                matches!(e, AgentEvent::ToolResult {output:Some(o),..} if o.contains("child-only-file-content"))
+            });
+            assert_eq!(saw_private_read, status == DoneStatus::Completed);
+        }
+        let Some(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            session_id: Some(id),
+            ..
+        }) = events.last()
+        else {
+            panic!("expected a resumable parent: {events:?}")
+        };
+        resume = Some(id.clone());
+    }
+    server.kill().await.unwrap();
+}

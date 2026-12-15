@@ -247,7 +247,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
+        let preview = crate::plugins::preview::current().is_some();
         async move {
+            if preview && method == "SetNativeSubagents" {
+                return Err("refused".into());
+            }
             if !ENGINE_METHODS.contains(&method.as_str()) {
                 return Err("refused".into());
             }
