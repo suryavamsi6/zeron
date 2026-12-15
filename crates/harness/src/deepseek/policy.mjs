@@ -145,13 +145,13 @@ export function apply(ctx, config) {
   ctx.tools.guard(exec => ownsDenial(exec, config.captains)
     ?? (requiresApproval(config.access, exec.name) && !approved.has(exec.token)
       ? 'Zeron requires explicit approval for this tool invocation' : undefined));
-  if (config.catalog) void publishCatalog(ctx, config.catalog, config.catalogProvider).catch(() => {});
+  if (config.catalog) void publishCatalog(ctx, config.catalog, config.catalogProvider, config.catalogModel).catch(() => {});
   ctx.provide('zeronPolicy', { ready: true });
 }
 
 // SDK RPC has no model-list method. Enumerate the actual adapters inside
 // this exact SDK process before unblocking the JSON-RPC startup dependency.
-async function publishCatalog(ctx, path, selected) {
+async function publishCatalog(ctx, path, selected, model) {
   const { writeFile, access } = await import('node:fs/promises');
   const { setTimeout: delay } = await import('node:timers/promises');
   // Wait for the SDK startup handshake, not a fixed delay: plugin loading
@@ -165,11 +165,34 @@ async function publishCatalog(ctx, path, selected) {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(provider.id) || provider.id === 'deepseek-official') return [];
     try {
       const models = await Promise.race([ctx.llm.listModels(provider.id), delay(8500, [], { ref: false })]);
-      return models.filter(m => /^[\w.:/-]{1,128}$/.test(m.id)).map(m => ({
+      return models.filter(m => (!model || model === m.id) && /^[\w.:/-]{1,128}$/.test(m.id)).map(m => ({
         provider: provider.id, name: String(provider.name ?? provider.id).slice(0, 128),
         model: m.id, label: String(m.name ?? m.id).slice(0, 160),
       }));
     } catch { return []; }
   }));
-  await writeFile(path, JSON.stringify(list.flat().slice(0, 2048)), { mode: 0o600 });
+  const rows = list.flat().slice(0, 2048);
+  // The advertised catalog establishes membership. Exact-route metadata
+  // establishes capabilities; never infer them from model ids, or serialize
+  // arbitrary adapter fields. Limit concurrent lookups and startup cost.
+  const effortIds = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+  const signal = AbortSignal.timeout(3500);
+  let cursor = 0;
+  async function fill() {
+    while (!signal.aborted && cursor < rows.length) {
+      const row = rows[cursor++];
+      try {
+        const info = await ctx.llm.resolveModelInfo(row.provider, row.model, signal);
+        if (signal.aborted || info.provider !== row.provider || info.id !== row.model) continue;
+        row.imageInput = info.inputModalities?.includes('image') === true;
+        row.reasoningEfforts = [...new Set(info.reasoning?.efforts.map(effort => effort.id)
+          .filter(id => effortIds.has(id)))];
+      } catch { /* unavailable exact metadata does not advertise a capability */ }
+    }
+  }
+  await Promise.race([
+    Promise.all(Array.from({ length: Math.min(rows.length, 8) }, () => fill())),
+    delay(3500, undefined, { ref: false }),
+  ]);
+  await writeFile(path, JSON.stringify(rows), { mode: 0o600 });
 }

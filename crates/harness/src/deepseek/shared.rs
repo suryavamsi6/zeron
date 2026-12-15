@@ -98,6 +98,25 @@ struct Row {
     name: String,
     model: String,
     label: String,
+    #[serde(default, rename = "reasoningEfforts")]
+    reasoning_efforts: Vec<String>,
+}
+
+impl Row {
+    fn reasoning_levels(&self) -> Vec<ReasoningLevel> {
+        self.reasoning_efforts
+            .iter()
+            .filter_map(|id| match id.as_str() {
+                "minimal" => Some(ReasoningLevel::Minimal),
+                "low" => Some(ReasoningLevel::Low),
+                "medium" => Some(ReasoningLevel::Medium),
+                "high" => Some(ReasoningLevel::High),
+                "xhigh" => Some(ReasoningLevel::XHigh),
+                "max" => Some(ReasoningLevel::Max),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 pub(super) async fn discover(root: &Path) -> Option<Vec<Model>> {
@@ -149,18 +168,49 @@ pub(super) async fn discover(root: &Path) -> Option<Vec<Model>> {
     let rows: Vec<Row> = serde_json::from_value(frame["rows"].clone()).ok()?;
     Some(
         rows.into_iter()
-            .map(|row| Model {
-                id: format!("shared:{}/{}", row.provider, row.model),
-                label: row.label,
-                description: None,
-                provider: Some(ModelProvider {
-                    id: row.provider,
-                    name: row.name,
-                }),
-                reasoning_levels: vec![],
-                options: options::catalog(),
-                default: false,
+            .map(|row| {
+                let reasoning_levels = row.reasoning_levels();
+                Model {
+                    id: format!("shared:{}/{}", row.provider, row.model),
+                    label: row.label,
+                    description: None,
+                    provider: Some(ModelProvider {
+                        id: row.provider,
+                        name: row.name,
+                    }),
+                    reasoning_levels,
+                    options: options::catalog(),
+                    default: false,
+                }
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_model_choices_only_accept_exact_known_efforts() {
+        let row: Row = serde_json::from_value(json!({
+            "provider": "local", "name": "Local", "model": "route", "label": "Route",
+            "reasoningEfforts": ["minimal", "off", "low", "alternate", "xhigh", "max"],
+        }))
+        .unwrap();
+        assert_eq!(
+            row.reasoning_levels(),
+            [
+                ReasoningLevel::Minimal,
+                ReasoningLevel::Low,
+                ReasoningLevel::XHigh,
+                ReasoningLevel::Max,
+            ],
+        );
+        let base: Row = serde_json::from_value(json!({
+            "provider": "local", "name": "Local", "model": "plain", "label": "Plain",
+        }))
+        .unwrap();
+        assert!(base.reasoning_levels().is_empty());
+    }
 }

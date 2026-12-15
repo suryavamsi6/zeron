@@ -462,10 +462,13 @@ mod tests {
         });
         let rpc = core.rpc_service();
         let denied = with_caller(agent("parent"), rpc.handle(methods::CONTROL_NATIVE_CHILD, params)).await;
-        assert!(matches!(denied, Err(RpcError::Failed(error)) if error.contains("Only the person")));
-        let idle = value(rpc.handle(methods::CONTROL_NATIVE_CHILD, json!({
+        assert!(matches!(denied, Err(zeron_rpc::RpcError::Failed(error)) if error.contains("Only the person")));
+        let idle = rpc.handle(methods::CONTROL_NATIVE_CHILD, json!({
             "chatId":"parent", "childRef":"parent--sub--worker", "action":"available"
-        })).await.unwrap());
+        })).await.unwrap();
+        let zeron_rpc::RpcReply::Value(idle) = idle else {
+            panic!("expected an availability result");
+        };
         assert_eq!(idle["available"], false);
         core.sessions.shutdown().await;
     }

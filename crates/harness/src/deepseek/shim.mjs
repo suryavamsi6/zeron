@@ -74,6 +74,7 @@ let notifications;
 let notificationTask;
 let stopped = false;
 let armedGoal = false;
+let inlineImages = false;
 const secrets = new Set();
 
 function send(frame) {
@@ -162,6 +163,7 @@ async function start(config) {
   } else if (typeof config.model !== 'string' || !/^[\w.:/-]{1,128}$/.test(config.model)) {
     throw new Error('Unsupported model for this provider route');
   }
+  inlineImages = provider === 'deepseek-official' && config.model === 'deepseek-flash';
   if (!['supervised', 'auto-accept-edits', 'full-access'].includes(config.access)) throw new Error('Unknown access mode');
   // The store is the authority once it is shared; a fenced run has only the
   // environment to read its key from.
@@ -255,7 +257,10 @@ async function start(config) {
     delete environment.DEEPSEEK_BASE_URL;
     patch.unshift(...await sharedProviders(config.dshHome, require));
     patch.at(-1).insert[0].config.catalog = join(runtimeDirectory, 'catalog.json');
-    if (!config.catalogOnly) patch.at(-1).insert[0].config.catalogProvider = provider;
+    if (!config.catalogOnly) {
+      patch.at(-1).insert[0].config.catalogProvider = provider;
+      patch.at(-1).insert[0].config.catalogModel = config.model;
+    }
   }
   if (!title && config.controlSource && config.childControlSource) {
     const controlPath = join(runtimeDirectory, 'control.mjs');
@@ -328,7 +333,8 @@ async function start(config) {
     const { setTimeout: delay } = await import('node:timers/promises');
     await writeFile(join(runtimeDirectory, 'catalog.json.ready'), '', { mode: 0o600 });
     let rows;
-    for (let i = 0; i < 200 && !rows; i++) {
+    // Allow the provider-list deadline plus the exact-metadata budget.
+    for (let i = 0; i < 260 && !rows; i++) {
       try { rows = JSON.parse(await readFile(join(runtimeDirectory, 'catalog.json'), 'utf8')); }
       catch { await delay(50); }
     }
@@ -339,8 +345,11 @@ async function start(config) {
       process.stdin.destroy();
       return;
     }
-    if (!rows.some(row => row.provider === provider && row.model === config.model))
-      throw new Error('This local DSH model is unavailable. Refresh the DeepSeek model list.');
+    const route = rows.find(row => row.provider === provider && row.model === config.model);
+    if (!route) throw new Error('This local DSH model is unavailable. Refresh the DeepSeek model list.');
+    if (config.reasoningEffort && !route.reasoningEfforts?.includes(config.reasoningEffort))
+      throw new Error('The local DSH model did not advertise this reasoning setting. Refresh the DeepSeek model list.');
+    inlineImages = route.imageInput === true;
   }
   session = config.resume ? await resume(config.sessionId) : harness.session(config.sessionId);
   if (config.commandsOnly) {
@@ -482,7 +491,7 @@ async function prompt(command) {
     const extension = path.split('.').at(-1).toLowerCase();
     const mimeType = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }[extension];
     if (!mimeType) continue;
-    if (launch.model !== 'deepseek-flash') throw new Error('This DeepSeek model does not support image input');
+    if (!inlineImages) throw new Error('This DeepSeek model does not support image input');
     const bytes = await readFile(path);
     if (bytes.length > 20 * 1024 * 1024) throw new Error('Image attachment exceeds 20 MiB');
     input.push({ type: 'image', data: bytes.toString('base64'), mimeType });

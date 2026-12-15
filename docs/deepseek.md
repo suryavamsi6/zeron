@@ -31,6 +31,10 @@ or second login in Zeron. Zeron's normal tool approvals still apply.
   it overlays `llm-pi-ai` provider rows from web, desktop, then SDK (later
   definitions win), plus registered `dsh-opencode-go` adapters. Use credential
   references, not inline secrets. This is not a general Desktop plugin import.
+- The picker shows reasoning levels reported by the exact local adapter
+  that Zeron can represent. A local model can take image attachments only if
+  it declares image input. Zeron checks the selected route at launch; an
+  unrelated model with the same name does not inherit Flash's image support.
 - Keep the local bridge running for `dsh-model-codex`. A static model listing
   does not prove that a bridge is reachable or that a login is current.
 - Shared mode uses the standard Windows Desktop runtime when present under

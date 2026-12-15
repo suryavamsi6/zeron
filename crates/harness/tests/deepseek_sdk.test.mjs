@@ -784,8 +784,9 @@ test('local Desktop adapter discovery and SDK turns share a route without export
   const server = createServer(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += chunk;
-    const { model } = JSON.parse(text);
-    requests.push([req.headers.authorization, model]);
+    const input = JSON.parse(text);
+    const { model } = input;
+    requests.push({ auth: req.headers.authorization, ...input });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const [delta, finish_reason] of [[{ role: 'assistant', content: 'LOCAL_OK' }, null], [{}, 'stop']]) {
       const frame = { id: 'chatcmpl-demo', model, object: 'chat.completion.chunk', created: 1, choices: [{ index: 0, delta, finish_reason }] };
@@ -807,16 +808,32 @@ test('local Desktop adapter discovery and SDK turns share a route without export
         apiKeyEnv: DSH_MODEL_API_KEY
         models:
           - id: demo
+            input: [text, image]
+            reasoningEfforts:
+              low: low
+              high: high
+            compat:
+              supportsReasoningEffort: true
+          - id: deepseek-flash
+            input: [text]
+            reasoningEfforts: false
 `);
   const options = { home, realRuntime: true, localProfile: true };
   const probe = await runtime(t, { ...options, catalogOnly: true });
   const { rows } = await probe.next('catalog');
   assert.equal((await probe.exited).code, 0);
-  assert.ok(rows.some(r => r.provider === 'dsh-model-codex' && r.model === 'demo'));
+  const vision = rows.find(r => r.provider === 'dsh-model-codex' && r.model === 'demo');
+  assert.equal(vision?.imageInput, true);
+  assert.deepEqual(vision?.reasoningEfforts, ['low', 'high']);
+  const text = rows.find(r => r.provider === 'dsh-model-codex' && r.model === 'deepseek-flash');
+  assert.equal(text?.imageInput, false);
+  assert.deepEqual(text?.reasoningEfforts, []);
   assert.doesNotMatch(JSON.stringify(rows), /synthetic|DSH_MODEL_API_KEY|127\.0\.0\.1/);
-  const peer = await runtime(t, { ...options, provider: 'dsh-model-codex', model: 'demo' });
+  const png = join(home, 'workspace', 'vision.png');
+  await writeFile(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+  const peer = await runtime(t, { ...options, provider: 'dsh-model-codex', model: 'demo', reasoningEffort: 'high' });
   await peer.next('ready');
-  peer.send({ type: 'prompt', prompt: 'Return the mock marker' });
+  peer.send({ type: 'prompt', prompt: 'Return the mock marker', attachments: [png] });
   assert.equal((await peer.next('done')).finalResponse, 'LOCAL_OK');
   peer.send({ type: 'stop' });
   await peer.next('stopped');
@@ -824,7 +841,21 @@ test('local Desktop adapter discovery and SDK turns share a route without export
   const stale = await runtime(t, { ...options, provider: 'dsh-model-codex', model: 'removed' });
   assert.match((await stale.next('error')).message, /unavailable|no configured model/);
   await stale.exited;
-  assert.deepEqual(requests, [['Bearer synthetic-local', 'demo']]);
+  const rejectsImage = await runtime(t, { ...options, provider: 'dsh-model-codex', model: 'deepseek-flash', sessionId: 'text-only' });
+  await rejectsImage.next('ready');
+  rejectsImage.send({ type: 'prompt', prompt: 'Cannot see this', attachments: [png] });
+  assert.match((await rejectsImage.next('error')).message, /does not support image input/);
+  await rejectsImage.exited;
+  const rejectsEffort = await runtime(t, { ...options, provider: 'dsh-model-codex', model: 'demo', reasoningEffort: 'medium' });
+  assert.match((await rejectsEffort.next('error')).message, /reasoning|effort/i);
+  await rejectsEffort.exited;
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].auth, 'Bearer synthetic-local');
+  assert.equal(requests[0].model, 'demo');
+  assert.equal(requests[0].reasoning_effort, 'high');
+  assert.ok(requests[0].messages.some(message => Array.isArray(message.content) &&
+    message.content.some(part => part.type === 'image_url' && part.image_url.url.startsWith('data:image/png;base64,'))));
+
 });
 
 test('live DSH command discovery reports only natively routable trusted identities', async t => {
