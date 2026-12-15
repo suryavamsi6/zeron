@@ -1,4 +1,7 @@
 mod normalize;
+mod options;
+mod slash;
+mod questions;
 mod shared;
 pub use shared::{set_shared_enabled, shared_enabled};
 const CARRIER: &str = include_str!("carrier.mjs");
@@ -11,22 +14,18 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::{
-    StreamExt,
-    future::BoxFuture,
-    stream::{BoxStream, FuturesUnordered},
-};
+use futures::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 use zeron_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ModelOption, ModelOptionChoice,
-    ReasoningLevel, RunRequest, SandboxLevel, SlashCommand, SteeringMode, UserInputAnswer,
-    UserInputQuestion,
+    ReasoningLevel, RunRequest, SandboxLevel, SlashCommand, SteeringMode,
 };
 
 use crate::{
-    Harness, HarnessError, ModelCatalog, ModelContext, RunControls,
+    Harness, HarnessError, ModelCatalog, ModelContext, NativeChildOperation, NativeChildRequest,
+    RunControls,
     process::{Command, Stdio},
 };
 
@@ -36,6 +35,9 @@ pub const DEFAULT_MODEL: &str = "deepseek-flash";
 /// API-key route, which is the one this build has always run.
 pub const DEFAULT_PROVIDER: &str = "deepseek-official";
 const SHIM: &str = include_str!("shim.mjs");
+const CONTROL: &str = include_str!("control.mjs");
+const CHILD_CONTROL: &str = include_str!("child_control.mjs");
+const TEAM_CONTROL: &str = include_str!("team_control.mjs");
 const POLICY: &str = include_str!("policy.mjs");
 const ENVIRONMENT: &str = include_str!("environment.mjs");
 pub(crate) const PACKAGE_JSON: &str = include_str!("package.json");
@@ -147,7 +149,7 @@ pub fn static_models() -> Vec<Model> {
         description: None,
         provider: None,
         reasoning_levels: EFFORTS.to_vec(),
-        options: vec![web_search_option()],
+        options: options::catalog(),
         default: id == DEFAULT_MODEL,
     })
     .collect()
@@ -353,45 +355,13 @@ fn configuration(request: &RunRequest, home: &Path, session: &str) -> Result<Val
             }));
         }
     };
-    if request
-        .model_options
-        .keys()
-        .any(|key| !matches!(key.as_str(), "maxTokens" | "webSearch"))
-    {
-        return Err(HarnessError::Protocol(
-            "Unsupported DeepSeek model option".into(),
-        ));
-    }
-    let max_tokens = request
-        .model_options
-        .get("maxTokens")
-        .map(|value| {
-            value
-                .as_u64()
-                .filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
-                .ok_or_else(|| {
-                    HarnessError::Protocol("maxTokens must be a positive safe integer".into())
-                })
-        })
-        .transpose()?;
-    // "off" is the only spell that turns the run's search off; an unpicked
-    // switch leaves `web_search` on, as the picker's default says.
-    let web_search = match request.model_options.get("webSearch") {
-        None => true,
-        Some(value) => match value.as_str() {
-            Some("on") => true,
-            Some("off") => false,
-            _ => {
-                return Err(HarnessError::Protocol("webSearch must be on or off".into()));
-            }
-        },
-    };
+    let options = options::effective(request)?;
     let cwd = std::path::absolute(&request.cwd)?;
     let mut config = json!({
         "type": "start", "sessionId": session, "resume": request.resume.is_some(),
         "dshHome": home, "cwd": cwd, "model": model, "provider": provider,
         "sharedHome": shared_home, "access": request.access, "plan": request.plan,
-        "sandbox": request.sandbox, "policySource": POLICY, "environmentSource": ENVIRONMENT,
+        "sandbox": request.sandbox, "slashSource": slash::source(), "policySource": POLICY, "controlSource": CONTROL, "childControlSource": CHILD_CONTROL, "environmentSource": ENVIRONMENT,
         "mcp": request.mcp.iter().chain(request.extra_mcp.iter()).collect::<Vec<_>>()
     });
     if request.env.contains_key("ZERON_DEEPSEEK_LOCAL_PROFILE") {
@@ -401,13 +371,17 @@ fn configuration(request: &RunRequest, home: &Path, session: &str) -> Result<Val
     if let Some(effort) = effort {
         config["reasoningEffort"] = effort.into();
     }
-    if let Some(max_tokens) = max_tokens {
+    if let Some(max_tokens) = options.max_tokens {
         config["maxTokens"] = max_tokens.into();
     }
-    config["webSearch"] = web_search.into();
-    if let Some(instructions) = request.system_instructions.as_deref().map(str::trim)
-        && !instructions.is_empty()
-    {
+    config["webSearch"] = options.web_search.into();
+    if !request.disable_native_subagents {
+        config["teamControlSource"] = TEAM_CONTROL.into();
+        if let Some(enabled) = options.agent_teams {
+            config["agentTeams"] = enabled.into();
+        }
+    }
+    if let Some(instructions) = options.system_prompt {
         config["systemPrompt"] = instructions.into();
     }
     Ok(config)
@@ -479,7 +453,7 @@ impl Harness for DeepSeekHarness {
     fn same_runtime(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.model == next.model
             && live.reasoning == next.reasoning
-            && crate::same_model_options(&live.model_options, &next.model_options)
+            && options::same(live, next)
             && live.cwd == next.cwd
             && live.access == next.access
             && live.plan == next.plan
@@ -508,29 +482,8 @@ impl Harness for DeepSeekHarness {
             },
         })
     }
-    /// The dsh built-ins this sidecar can route. `/plan` is deliberately not
-    /// listed: plan mode is set by Zeron when a run starts, and the sidecar
-    /// refuses a typed `/plan` (`refusesCommand` in shim.mjs), so advertising
-    /// it would offer a command that always fails. `/goal` and `/compact` go
-    /// through `session/query`, and their direct text reaches the transcript
-    /// as a notice (SUR-57).
-    async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
-        Ok(vec![
-            SlashCommand {
-                name: "goal".into(),
-                description: "Create, edit, pause or resume a goal".into(),
-                // The runtime's own grammar: a bare `edit` is `invalid-edit`
-                // there, so the hint must not offer one (`dsh-command-goal`).
-                input_hint: Some(
-                    "[<objective> | clear | edit <objective> | pause | resume]".into(),
-                ),
-            },
-            SlashCommand {
-                name: "compact".into(),
-                description: "Summarize the conversation to free context".into(),
-                input_hint: None,
-            },
-        ])
+    async fn commands_for(&self, cwd: &Path) -> Result<Vec<SlashCommand>, HarnessError> {
+        Ok(slash::discover(&self.sdk_root, cwd).await.unwrap_or_default())
     }
     fn model_context(&self) -> Result<Option<ModelContext>, HarnessError> {
         let Some(node) = node() else { return Ok(None) };
@@ -542,6 +495,8 @@ impl Harness for DeepSeekHarness {
             }
         }
         hash.update(SDK_VERSION);
+        // The cache is also stale when this host changes the available controls.
+        hash.update(serde_json::to_vec(&options::catalog()).expect("serializable model options"));
         shared::fingerprint(&mut hash);
         Ok(Some(ModelContext {
             hash: format!("{:x}", hash.finalize()),
@@ -704,9 +659,11 @@ async fn run_child(
         }
     });
     let mut lines = crate::lossy_lines::lossy_lines(stdout);
-    let mut answers: FuturesUnordered<BoxFuture<'static, (String, Value)>> =
-        FuturesUnordered::new();
+    let mut answers = questions::Pending::default();
     let mut normalizer = normalize::Normalizer::new(session.to_owned());
+    let (child_tx, mut child_rx) = mpsc::channel::<NativeChildRequest>(8);
+    let mut child_pending: BTreeMap<String, tokio::sync::oneshot::Sender<Result<(), String>>> =
+        BTreeMap::new();
     let mut active = true;
     let mut pending = std::collections::VecDeque::new();
     let result = async {
@@ -715,21 +672,36 @@ async fn run_child(
         loop {
             tokio::select! {
                 _ = controls.interrupt.cancelled() => {
+                    answers.clear();
                     let _ = write(&mut stdin, json!({"type":"stop","pauseGoal":active})).await;
                     let _ = tokio::time::timeout(Duration::from_secs(16), child.wait()).await;
                     if active { let _ = tx.send(Ok(AgentEvent::Done { status: DoneStatus::Interrupted, result: None, error: None, session_id: Some(session.into()) })).await; }
                     break;
                 }
                 _ = tx.closed() => {
+                    answers.clear();
                     let _ = write(&mut stdin, json!({"type":"stop"})).await;
                     let _ = tokio::time::timeout(Duration::from_secs(16), child.wait()).await;
                     break;
                 }
-                Some((id, result)) = answers.next(), if !answers.is_empty() => {
+                (id, result) = answers.next() => {
                     write(&mut stdin, json!({"type":"answer", "id":id, "result":result})).await?;
                 }
+                Some(control) = child_rx.recv() => {
+                    if child_pending.len() >= 8 {
+                        let _ = control.response.send(Err("Too many pending DeepSeek child requests".into()));
+                        continue;
+                    }
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let (action, text) = match control.operation {
+                        NativeChildOperation::Steer(text) => ("steer", Some(text)),
+                        NativeChildOperation::Interrupt => ("interrupt", None),
+                    };
+                    write(&mut stdin, json!({ "type": "childControl", "id": id, "childSessionId": control.child, "action": action, "text": text })).await?;
+                    child_pending.insert(id, control.response);
+                }
                 Some(steer) = controls.steering.recv() => {
-                    if steer.config.as_ref().is_some_and(|next| next.model != request.model || next.access != request.access || next.reasoning != request.reasoning || next.cwd != request.cwd || next.model_options != request.model_options || next.sandbox != request.sandbox) {
+                    if steer.config.as_ref().is_some_and(|next| next.model != request.model || next.access != request.access || next.reasoning != request.reasoning || next.cwd != request.cwd || !options::same(request, next) || next.sandbox != request.sandbox) {
                         return Err(HarnessError::Protocol("DeepSeek runtime configuration changes require a restart".into()));
                     }
                     pending.push_back(steer);
@@ -741,16 +713,50 @@ async fn run_child(
                     let frame: Value = serde_json::from_str(&line).map_err(|_| HarnessError::Protocol("Malformed DeepSeek sidecar frame".into()))?;
                     match frame["type"].as_str() {
                         Some("ready") => {
+                            if frame["childControl"] == true {
+                                controls.turn.enable_native_children(child_tx.clone());
+                            }
                             tx.send(Ok(AgentEvent::SessionStarted {
                                 harness: HarnessId::DeepSeek, model: request.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into()), tools: vec![],
                                 cwd: request.cwd.clone(), session_id: session.into(), assistant_message_id: uuid::Uuid::new_v4().to_string(),
                             })).await.map_err(|_| HarnessError::Protocol("DeepSeek event receiver closed".into()))?;
                         }
                         Some("notification") => {
-                            for event in normalizer.notification(&frame)? { let _ = tx.send(Ok(event)).await; }
+                            for event in normalizer.notification(&frame)? {
+                                match &event {
+                                    AgentEvent::ToolCall { id, call } if call.is_subagent_spawn() => controls.turn.set_native_child_running(id, true),
+                                    AgentEvent::Subagent { parent_tool_use_id, event } => match event.as_ref() {
+                                        AgentEvent::Done { .. } => controls.turn.set_native_child_running(parent_tool_use_id, false),
+                                        AgentEvent::UserMessage { .. } => controls.turn.set_native_child_running(parent_tool_use_id, true),
+                                        _ => {}
+                                    },
+                                    _ => {}
+                                }
+                                let _ = tx.send(Ok(event)).await;
+                            }
+                        }
+                        Some("teamBoard") => {
+                            // Volatile local view: never add task data to transcript/sync logs.
+                            if let Ok(board) = serde_json::from_value::<crate::NativeTeamBoard>(frame["board"].clone())
+                                && board.session_id == session
+                            {
+                                controls.turn.publish_team_board(board);
+                            }
+                        }
+                        Some("childControlResult") => {
+                            if let Some(response) = frame["id"].as_str().and_then(|id| child_pending.remove(id)) {
+                                let result = if let Some(error) = frame["error"].as_str() {
+                                    Err(crate::redact_secrets(error))
+                                } else if frame["result"]["accepted"] == true || frame["result"]["messageId"].as_str().is_some_and(|id| !id.is_empty()) {
+                                    Ok(())
+                                } else {
+                                    Err("DeepSeek child operation was not acknowledged".into())
+                                };
+                                let _ = response.send(result);
+                            }
                         }
                         Some("request") => {
-                            let id = frame["id"].as_str().ok_or_else(|| HarnessError::Protocol("Missing host request identity".into()))?.to_owned();
+                            let id = answers.new_id(&frame)?;
                             let params = &frame["params"];
                             let method = frame["method"].as_str().unwrap_or("");
                             if method == "approval/request" {
@@ -762,23 +768,21 @@ async fn run_child(
                                 } else {
                                     let question = crate::approval::tool("DeepSeek Harness", tool, params["reason"].as_str());
                                     let response = (controls.request_input)(vec![question.clone()]);
-                                    answers.push(Box::pin(async move {
-                                        let response = response.await.unwrap_or_default();
-                                        (id, json!({"outcome": if crate::approval::approved(&question, &response) {"allowed-once"} else {"rejected"}}))
-                                    }));
+                                    answers.push(id, async move {
+                                        questions::approval_result(&question.id, response.await.unwrap_or_default())
+                                    });
                                 }
                             } else if method == "user-question/ask" {
-                                let questions = host_questions(params)?;
-                                let response = (controls.request_input)(questions.clone());
-                                answers.push(Box::pin(async move {
-                                    let response = response.await.unwrap_or_default();
-                                    (id, question_result(questions, response))
-                                }));
+                                let batch = questions::Batch::parse(params)?;
+                                let response = (controls.request_input)(batch.questions.clone());
+                                answers.push(id, async move {
+                                    batch.result(response.await.unwrap_or_default())
+                                });
                             } else {
                                 write(&mut stdin, json!({"type":"answer","id":id,"result":{"cancelled":true}})).await?;
                             }
                         }
-                        Some("requestCancelled") => {}
+                        Some("requestCancelled") => answers.cancel(&frame)?,
                         // A native command's direct output (`/goal`, `/compact`)
                         // never enters model history, so the sidecar forwards it
                         // as a notice: show it as the turn's text. Commands that
@@ -817,78 +821,6 @@ async fn run_child(
     stderr_task.abort();
     let _ = stderr_task.await;
     result
-}
-
-fn question_result(questions: Vec<UserInputQuestion>, response: Vec<UserInputAnswer>) -> Value {
-    if response.len() != questions.len() {
-        return json!({"cancelled":true});
-    }
-    let mut encoded = Vec::new();
-    for question in questions {
-        let Some(answer) = response.iter().find(|a| a.question_id == question.id) else {
-            return json!({"cancelled":true});
-        };
-        let selected: Vec<_> = answer
-            .labels
-            .iter()
-            .filter(|s| question.options.contains(s))
-            .collect();
-        let custom = answer
-            .labels
-            .iter()
-            .filter(|s| !question.options.contains(s))
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
-        let mut answer = json!({"id":question.id,"selected":selected});
-        if !custom.is_empty() {
-            answer["custom"] = custom.into();
-        }
-        encoded.push(answer);
-    }
-    json!({"answers":encoded})
-}
-
-fn host_questions(params: &Value) -> Result<Vec<UserInputQuestion>, HarnessError> {
-    let source = params["questions"]
-        .as_array()
-        .filter(|q| !q.is_empty())
-        .ok_or_else(|| HarnessError::Protocol("Invalid SDK questions".into()))?;
-    source
-        .iter()
-        .map(|q| {
-            Ok(UserInputQuestion {
-                id: q["id"]
-                    .as_str()
-                    .ok_or_else(|| HarnessError::Protocol("Missing question id".into()))?
-                    .into(),
-                header: q["header"].as_str().unwrap_or("DeepSeek Harness").into(),
-                question: format!(
-                    "{}{}",
-                    q["question"]
-                        .as_str()
-                        .ok_or_else(|| HarnessError::Protocol("Missing question text".into()))?,
-                    q["detail"]
-                        .as_str()
-                        .map(|s| format!("\n\n{s}"))
-                        .unwrap_or_default()
-                ),
-                options: q["options"]
-                    .as_array()
-                    .map(|options| {
-                        options
-                            .iter()
-                            .filter_map(|v| v["label"].as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                multi_select: q["multiSelect"].as_bool().unwrap_or(false),
-                prefill: None,
-                multiline: false,
-                note: None,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -951,6 +883,93 @@ mod tests {
     }
 
     #[test]
+    fn output_picker_presets_reach_the_sdk_as_numbers_and_default_is_omitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(dir.path());
+        for model in static_models() {
+            req.model = Some(model.id);
+            let option = model.options.iter().find(|o| o.id == "maxTokens").unwrap();
+            assert_eq!(option.default_choice, "default");
+            assert!(model.options.iter().any(|o| o.id == "webSearch"));
+            assert_eq!(option.choices.len(), 6);
+            for choice in &option.choices {
+                req.model_options
+                    .insert("maxTokens".into(), json!(choice.id));
+                let cfg = configuration(&req, dir.path(), "chat").unwrap();
+                if choice.id == option.default_choice {
+                    assert!(cfg.get("maxTokens").is_none());
+                } else {
+                    assert_eq!(cfg["maxTokens"], choice.id.parse::<u64>().unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn output_limits_preserve_numeric_api_clients_and_reject_invalid_settings_before_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = DeepSeekHarness::new();
+        let mut live = request(dir.path());
+        live.model_options.insert("maxTokens".into(), json!(1234));
+        let cfg = configuration(&live, dir.path(), "chat").unwrap();
+        assert_eq!(cfg["maxTokens"], 1234);
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!(9_007_199_254_740_992u64),
+            json!(""),
+            json!(" 4096"),
+            json!("+4096"),
+            json!("1234"),
+            json!("65536"),
+            json!("4e3"),
+            json!(null),
+            json!(true),
+            json!({}),
+        ] {
+            let mut next = live.clone();
+            next.model_options
+                .insert("maxTokens".into(), invalid.clone());
+            assert!(
+                configuration(&next, dir.path(), "chat").is_err(),
+                "{invalid}"
+            );
+            assert!(!harness.same_runtime(&live, &next), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn reuse_requires_the_same_effective_chat_options_and_system_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = DeepSeekHarness::new();
+        let live = request(dir.path());
+        assert!(
+            configuration(&live, dir.path(), "chat")
+                .unwrap()
+                .get("maxTokens")
+                .is_none()
+        );
+        let mut next = live.clone();
+        next.model_options
+            .insert("maxTokens".into(), json!("default"));
+        next.model_options.insert("webSearch".into(), json!("on"));
+        next.system_instructions = Some("  ".into());
+        assert!(harness.same_runtime(&live, &next));
+        next.model_options.insert("maxTokens".into(), json!("4096"));
+        assert!(!harness.same_runtime(&live, &next));
+        let mut live = next.clone();
+        live.model_options.insert("maxTokens".into(), json!(4096));
+        assert!(harness.same_runtime(&live, &next));
+        next.system_instructions = Some("A".into());
+        assert!(!harness.same_runtime(&live, &next));
+        live.system_instructions = Some(" A ".into());
+        assert!(harness.same_runtime(&live, &next));
+        next.model_options.insert("webSearch".into(), json!("off"));
+        assert!(!harness.same_runtime(&live, &next));
+    }
+
+    #[test]
     fn provider_routes_and_title_runs_keep_their_boundaries() {
         let dir = tempfile::tempdir().unwrap();
         let mut request = request(dir.path());
@@ -986,6 +1005,9 @@ mod tests {
         request.plan = true;
         request.reasoning = Some(ReasoningLevel::High);
         request.system_instructions = Some("host instructions".into());
+        request
+            .model_options
+            .insert("maxTokens".into(), json!("32768"));
         let title = title_configuration(&request, dir.path(), "title-session").unwrap();
         assert_eq!(title["title"], true);
         assert_eq!(title["systemPrompt"], crate::TITLE_INSTRUCTIONS);

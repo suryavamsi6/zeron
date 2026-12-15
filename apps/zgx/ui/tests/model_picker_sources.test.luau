@@ -219,3 +219,83 @@ test("DeepSeek shared models preserve provider identities on search and selectio
 	expect(app:state("test_picker_model")).to_be(go)
 	expect(app:error()).to_be(nil)
 end)
+
+test("DeepSeek output limits can be changed and reset without changing web search", function()
+	local app = mount("picker_sources_fixture.luau")
+	app:resize(760, 760)
+	settle(app)
+	local models = table.clone(app:state("test_picker_models") :: { any })
+	local id = "deepseek/deepseek-flash"
+	table.insert(models, {
+		harness = "deepseek",
+		value = id,
+		label = "DeepSeek V4.1 Flash",
+		options = {
+			{ id = "webSearch", label = "Web search", default = "on", choices = { { id = "on", label = "On" }, { id = "off", label = "Off" } } },
+			{ id = "maxTokens", label = "Max output tokens", default = "default", choices = {
+				{ id = "default", label = "Model default" },
+				{ id = "2048", label = "2,048" },
+				{ id = "4096", label = "4,096" },
+				{ id = "8192", label = "8,192" },
+				{ id = "16384", label = "16,384" },
+				{ id = "32768", label = "32,768" },
+			} },
+		},
+	})
+	app:set_state("test_picker_models", models)
+	app:set_state("test_picker_model", id)
+	app:set_state("test_picker_options", { webSearch = "off" })
+	settle(app)
+	app:click('role:button "Model"')
+	settle(app)
+	expect(app:has('role:button "Web search"')).to_be(false)
+	expect(app:state("test_picker_options").webSearch).to_be("off")
+	app:click('role:button "Max output tokens"')
+	settle(app)
+	app:click('role:option ~"4,096"')
+	settle(app)
+	local selected = app:state("test_picker_options") :: { [string]: string }
+	expect(selected.maxTokens).to_be("4096")
+	expect(selected.webSearch).to_be("off")
+	expect(app:has('role:button "Max output tokens" >> ~"4,096"')).to_be(true)
+	app:click('role:button "Max output tokens"')
+	settle(app)
+	app:click('role:option ~"Model default"')
+	settle(app)
+	local reset = app:state("test_picker_options") :: { [string]: string }
+	expect(reset.maxTokens).to_be(nil)
+	expect(reset.webSearch).to_be("off")
+	expect(app:error()).to_be(nil)
+end)
+
+test("DeepSeek Agent Teams mode can be enabled or left to the saved session", function()
+	local app = mount("picker_sources_fixture.luau")
+	app:resize(760, 760)
+	settle(app)
+	local models = table.clone(app:state("test_picker_models") :: { any })
+	local id = "deepseek/deepseek-flash"
+	table.insert(models, {
+		harness = "deepseek", value = id, label = "DeepSeek V4.1 Flash",
+		options = { { id = "agentTeams", label = "Agent Teams (next message)", default = "saved", choices = {
+			{ id = "saved", label = "Use saved mode (off for new chats)" },
+			{ id = "on", label = "On" }, { id = "off", label = "Off" },
+		} } },
+	})
+	app:set_state("test_picker_models", models)
+	app:set_state("test_picker_model", id)
+	settle(app)
+	app:click('role:button "Model"')
+	settle(app)
+	local option = 'role:button "Agent Teams (next message)"'
+	app:click(option)
+	settle(app)
+	app:click('role:option ~"On"')
+	settle(app)
+	expect(app:state("test_picker_options").agentTeams).to_be("on")
+	app:click(option)
+	settle(app)
+	app:click('role:option ~"Use saved mode"')
+	settle(app)
+	expect(app:state("test_picker_options").agentTeams).to_be(nil)
+	expect(app:error()).to_be(nil)
+end)

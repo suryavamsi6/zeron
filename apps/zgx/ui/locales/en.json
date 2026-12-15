@@ -584,6 +584,9 @@
       "position": "{i} of {n}"
     },
     "composer": {
+      "web_search_on": "Web search: On",
+      "web_search_off": "Web search: Off",
+      "web_search_help": "Applies to future messages in this chat. Does not affect opening links.",
       "access": {
         "label": "Access",
         "supervised": "Supervised",
@@ -3143,7 +3146,27 @@
       "the_host": "the host",
       "unreachable": "Can't reach {host} — messages will send when it's reachable."
     },
+    "team_board": {
+      "title": "Agent Teams",
+      "on": "Active",
+      "off": "Off",
+      "empty": "Tasks will appear when the team creates them.",
+      "failure": "The task board could not be read.",
+      "ready": "Ready",
+      "blocked": "Blocked",
+      "active": "In progress",
+      "done": "Completed",
+      "refresh": "Refresh tasks",
+      "more": "More tasks",
+      "owner": "Assigned to {name}",
+      "blockers": "Blocked by {tasks}",
+      "overlap": "Overlapping file work"
+    },
     "lane_tab": {
+      "worker_message": "Message worker",
+      "worker_send": "Send",
+      "worker_stop": "Stop worker",
+      "worker_error": "Worker request failed. Check its transcript.",
       "subagent": "Subagent",
       "side_chat": "Side chat",
       "placeholder": "Ask the side chat…",

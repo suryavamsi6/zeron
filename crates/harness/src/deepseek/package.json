@@ -8,6 +8,6 @@
     "@deepseek-ai/dsh": "0.2.2-rc.3"
   },
   "scripts": {
-    "test": "node --test ../../tests/deepseek_sdk.test.mjs"
+    "test": "node --test ../../tests/deepseek_sdk.test.mjs ../../tests/deepseek_team.test.mjs"
   }
 }

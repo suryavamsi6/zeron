@@ -4,6 +4,7 @@ local ds = require("@ds")
 local Dictation = require("@app/screens/chat/dictation")
 local T = require("@ds/transcript")
 local lanes = require("@app/screens/chat/lanes")
+local NativeChild = require("@app/screens/chat/native_child")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local store = require("@app/screens/chat/store")
 local prefs = require("@app/screens/settings/prefs")
@@ -858,7 +859,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end),
 	}
 	if tab.kind == "subagent" then
-		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true, transcript, find.Bar() }
+		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true, transcript,
+			if data.parent then NativeChild { parent = data.parent, child = chat } else nil, find.Bar() }
 	end
 	return ui.column {
 		id = `lane-{slot}`,

@@ -1139,6 +1139,10 @@ local function Composer(): Node
 				end
 				return nil
 			end,
+			session_harness = function(): string?
+				local s = open()
+				return s and s.harness
+			end,
 			default_model = function(): string?
 				local s = open()
 				if not s or s.model ~= nil or s.harness == nil then

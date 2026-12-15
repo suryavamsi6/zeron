@@ -51,6 +51,59 @@ struct StopRequestState {
     pending: Option<Option<u64>>,
 }
 
+#[derive(Debug, Clone)]
+pub enum NativeChildOperation {
+    Steer(String),
+    Interrupt,
+}
+
+pub struct NativeChildRequest {
+    pub child: String,
+    pub operation: NativeChildOperation,
+    pub response: oneshot::Sender<Result<(), String>>,
+}
+
+#[derive(Default)]
+struct NativeChildren {
+    sender: Option<mpsc::Sender<NativeChildRequest>>,
+    active: std::collections::HashSet<String>,
+}
+
+/// Read-only snapshot of one verified DeepSeek root. Kept in memory only.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTeamBoard {
+    pub session_id: String,
+    pub as_of_seq: i64,
+    pub enabled: bool,
+    pub tasks: Vec<NativeTeamTask>,
+    pub failure: Option<NativeTeamFailure>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeTeamFailure { ProjectionFailed, BoardTooLarge }
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeTeamStatus { Pending, InProgress, Completed }
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTeamTask {
+    pub id: String,
+    pub revision: u64,
+    pub subject: String,
+    pub description: String,
+    pub status: NativeTeamStatus,
+    pub owner_id: Option<String>,
+    pub owner_name: Option<String>,
+    pub blocked_by: Vec<String>,
+    pub write_scopes: Vec<String>,
+    pub ready: bool,
+    pub write_scope_warnings: Vec<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct TurnControl {
     stop: std::sync::Arc<tokio::sync::Notify>,
@@ -61,10 +114,43 @@ pub struct TurnControl {
     background: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     processes: std::sync::Arc<background::BackgroundWork>,
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    native_children: std::sync::Arc<std::sync::Mutex<NativeChildren>>,
+    team_board: std::sync::Arc<std::sync::Mutex<Option<NativeTeamBoard>>>,
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl TurnControl {
+    pub fn publish_team_board(&self, snapshot: NativeTeamBoard) {
+        let mut board = self.team_board.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if board.as_ref().is_none_or(|existing| existing.as_of_seq < snapshot.as_of_seq) {
+            *board = Some(snapshot);
+        }
+    }
+
+    pub fn team_board(&self) -> Option<NativeTeamBoard> {
+        self.team_board.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub fn enable_native_children(&self, sender: mpsc::Sender<NativeChildRequest>) {
+        self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sender = Some(sender);
+    }
+
+    pub fn set_native_child_running(&self, id: &str, running: bool) {
+        let mut children = self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if running {
+            children.active.insert(id.to_owned());
+        } else {
+            children.active.remove(id);
+        }
+    }
+
+    pub fn native_child(&self, matches: impl Fn(&str) -> bool) -> Option<(String, mpsc::Sender<NativeChildRequest>)> {
+        let children = self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sender = children.sender.as_ref().filter(|s| !s.is_closed())?;
+        let id = children.active.iter().find(|id| matches(id.as_str()))?;
+        Some((id.clone(), sender.clone()))
+    }
+
     pub fn enable_generation_scoped_stop(&self) {
         self.generation_scoped_stop
             .store(true, std::sync::atomic::Ordering::Release);

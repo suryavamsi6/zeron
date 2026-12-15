@@ -296,6 +296,15 @@ struct AwaitBackgroundParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ControlNativeChildParams {
+    chat_id: String,
+    child_ref: String,
+    action: String,
+    text: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StopWaitingParams {
     chat_id: String,
 }
@@ -2575,6 +2584,8 @@ fn forwardable(method: &str) -> bool {
             | methods::UPSERT_PROJECT_ACTION
             | methods::DELETE_PROJECT_ACTION
             | methods::RUN_PROJECT_ACTION
+            | methods::CONTROL_NATIVE_CHILD
+            | methods::READ_NATIVE_TEAM_BOARD
             | methods::STOP_BACKGROUND_TASK
             | methods::READ_BACKGROUND_TASK_OUTPUT
             | methods::STOP_WAITING
@@ -4061,6 +4072,28 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "removed": removed }))
+            }
+            methods::READ_NATIVE_TEAM_BOARD => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params { chat_id: String }
+                let p: Params = parse_params(params)?;
+                RpcReply::value(&self.sessions.native_team_board(&p.chat_id))
+            }
+            methods::CONTROL_NATIVE_CHILD => {
+                let p: ControlNativeChildParams = parse_params(params)?;
+                use zeron_harness::NativeChildOperation;
+                let operation = match (p.action.as_str(), p.text) {
+                    ("available", None) => None,
+                    ("interrupt", None) => Some(NativeChildOperation::Interrupt),
+                    ("steer", Some(text)) if !text.trim().is_empty() && text.len() <= 65_536 => {
+                        Some(NativeChildOperation::Steer(text))
+                    }
+                    _ => return Err(RpcError::BadParams("Invalid worker operation".into())),
+                };
+                let available = self.sessions.control_native_child(&p.chat_id, &p.child_ref, operation)
+                    .await.map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "available": available }))
             }
             methods::STOP_BACKGROUND_TASK => {
                 let p: BackgroundTaskParams = parse_params(params)?;

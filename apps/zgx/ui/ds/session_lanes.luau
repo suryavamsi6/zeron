@@ -18,6 +18,7 @@ export type Props = {
 	on_fork: () -> (),
 	on_open_side: (child: Child) -> (),
 	on_open_subagent: (sub: Sub) -> (),
+	team_board: Node?,
 	w: number?,
 }
 
@@ -339,5 +340,6 @@ return ui.component(function(props: Props): Node
 			}),
 			ui.column { w_full = true, gap = "$zeron.list.gap", ui.each(finished, sub_row, { key = by_ref, w_full = true }) },
 		}),
+		props.team_board,
 	}
 end)

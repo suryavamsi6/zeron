@@ -45,6 +45,12 @@ impl EngineRpc {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
             return Ok(params);
         };
+        if method == methods::READ_NATIVE_TEAM_BOARD {
+            return Err(refused("Only the person can read a native Agent Team board"));
+        }
+        if method == methods::CONTROL_NATIVE_CHILD {
+            return Err(refused("Only the person can directly control a native worker"));
+        }
         if matches!(
             method,
             methods::AWAIT_BACKGROUND
@@ -105,6 +111,9 @@ impl EngineRpc {
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
                     };
+                    if let Some(options) = config.get_mut("modelOptions").and_then(Value::as_object_mut) {
+                        options.remove("agentTeams");
+                    }
                     if let Some((max_sandbox, max_access)) = calling.as_ref().and_then(|c| c.ceiling) {
                         let sandbox = serde_json::from_value(config["sandbox"].clone())
                             .unwrap_or(SandboxLevel::DangerFullAccess);
@@ -142,6 +151,19 @@ impl EngineRpc {
                         request["autoApprove"] = json!(false);
                         request["mcp"] = Value::Null;
                         request["extraMcp"] = json!([]);
+                        if let Some(options) = request.get_mut("modelOptions").and_then(Value::as_object_mut) {
+                            options.remove("agentTeams");
+                        }
+                        // Apply only the person's stored selection; never an agent's
+                        // override from an attributed direct Run command.
+                        if let Some(value) = target.and_then(|c| c.config.as_ref())
+                            .and_then(|c| c.model_options.get("agentTeams"))
+                        {
+                            if !request["modelOptions"].is_object() {
+                                request["modelOptions"] = json!({});
+                            }
+                            request["modelOptions"]["agentTeams"] = value.clone();
+                        }
                         match target.and_then(|c| c.config.as_ref()) {
                             Some(config) => {
                                 request["harness"] = json!(config.harness);
@@ -447,6 +469,56 @@ mod tests {
         assert_eq!(stopped["stopping"], true);
         assert!(shown(&core).is_empty());
         assert_eq!(core.commands.read(&server_id).unwrap().status, "stopped");
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn agent_team_board_rejects_agent_and_model_options_are_host_owned() {
+        let (_temp, core) = core().await;
+        chat(&core, "parent", "Parent", "workspace-write", "supervised").await;
+        let rpc = core.rpc_service();
+        let denied = with_caller(agent("parent"), rpc.handle(
+            methods::READ_NATIVE_TEAM_BOARD,
+            json!({"chatId":"parent", "targetDeviceId":"another-device"}),
+        )).await;
+        assert!(matches!(denied, Err(zeron_rpc::RpcError::Failed(message)) if message.contains("Only the person")));
+        let empty = rpc.handle(methods::READ_NATIVE_TEAM_BOARD, json!({"chatId":"parent"})).await.unwrap();
+        let zeron_rpc::RpcReply::Value(empty) = empty else { panic!("expected a board result"); };
+        assert!(empty.is_null());
+        let gated = with_caller(agent("parent"), async {
+            rpc.agent_gate(methods::QUEUE_COMMAND, json!({
+                "chatId": "parent", "command": {"kind":"run", "request":{
+                    "prompt":"test", "modelOptions":{"agentTeams":"on","webSearch":"off"}
+                }}
+            }))
+        }).await.unwrap();
+        assert_eq!(gated["command"]["request"]["modelOptions"], json!({"webSearch":"off"}));
+        let omitted = with_caller(agent("parent"), async {
+            rpc.agent_gate(methods::QUEUE_COMMAND, json!({
+                "chatId": "parent", "command": {"kind":"run", "request":{"prompt":"test"}}
+            }))
+        }).await.unwrap();
+        assert!(omitted["command"]["request"].get("modelOptions").is_none());
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn native_child_controls_reject_agent_callers_before_routing() {
+        let (_temp, core) = core().await;
+        let params = json!({
+            "chatId":"parent", "childRef":"parent--sub--worker", "action":"interrupt",
+            "targetDeviceId":"another-device"
+        });
+        let rpc = core.rpc_service();
+        let denied = with_caller(agent("parent"), rpc.handle(methods::CONTROL_NATIVE_CHILD, params)).await;
+        assert!(matches!(denied, Err(zeron_rpc::RpcError::Failed(error)) if error.contains("Only the person")));
+        let idle = rpc.handle(methods::CONTROL_NATIVE_CHILD, json!({
+            "chatId":"parent", "childRef":"parent--sub--worker", "action":"available"
+        })).await.unwrap();
+        let zeron_rpc::RpcReply::Value(idle) = idle else {
+            panic!("expected an availability result");
+        };
+        assert_eq!(idle["available"], false);
         core.sessions.shutdown().await;
     }
 

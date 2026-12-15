@@ -87,6 +87,7 @@ export type Props = {
 	models_loading: (() -> boolean)?,
 	model_label: (() -> string?)?,
 	default_model: (() -> string?)?,
+	session_harness: (() -> string?)?,
 	accounts: ((harness: string, model: string, provider: string?) -> { ModelPicker.Account }?)?,
 	account_group: ((harness: string, provider: string?) -> ModelPicker.AccountGroup?)?,
 	on_account: ((harness: string, id: string) -> ())?,
@@ -1283,6 +1284,49 @@ return ui.component(function(props: Props): Node
 		folded:set { level = now, access_at = at, where_icon = where_icon, model_at = chip_at }
 	end)
 
+	-- Read/write the same drafted options sent with the next message, including
+	-- old chats where the picker saved "off". Never stage a slash command.
+	local function can_search(): boolean
+		local id = props.model:get() or (if props.default_model then props.default_model() else nil)
+		return not disabled()
+			and (if id then string.match(id, "^([^/]+)/") elseif props.session_harness then props.session_harness() else nil) == "deepseek"
+	end
+	local function search_on(): boolean
+		local opts = if props.options then props.options:get() else nil
+		return opts == nil or opts.webSearch ~= "off"
+	end
+	local function search_label(): string
+		return locale.s(if search_on() then "ds.composer.web_search_on" else "ds.composer.web_search_off")
+	end
+	local web_search = if props.options then ui.show(can_search, Button {
+		tone = "secondary",
+		shape = "pill",
+		size = "sm",
+		icon = true,
+		label = search_label,
+		tooltip = function(): string
+			return search_label() .. ". " .. locale.s("ds.composer.web_search_help")
+		end,
+		on_click = function()
+			local options = props.options
+			if not options or not can_search() then
+				return
+			end
+			local next_options = table.clone(options:peek() or {})
+			-- An explicit "on" also overrides a persisted "off" when this
+			-- is the only option and the draft has no other keys.
+			next_options.webSearch = if search_on() then "off" else "on"
+			options:set(next_options)
+		end,
+		Icon {
+			name = "global",
+			size = 16,
+			color = function(): string
+				return if search_on() then "$accent" else "$text.tertiary"
+			end,
+		},
+	}) else nil
+
 	local model = ui.presence(side, function(at: string): Node
 		return ModelPicker {
 			model = props.model,
@@ -2030,6 +2074,7 @@ return ui.component(function(props: Props): Node
 				items = "center",
 				gap = "$space.2",
 				if props.draft_tool then props.draft_tool(can_stage, stage) else nil,
+				web_search,
 				if spoken then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
 				ui.show(function()

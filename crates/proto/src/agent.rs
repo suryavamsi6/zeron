@@ -522,6 +522,17 @@ pub struct ModelOptionChoice {
     pub label: String,
 }
 
+/// Shared by DeepSeek's live and offline model catalogs. Picker IDs travel
+/// as strings; the harness converts them to numeric SDK output budgets.
+pub const DEEPSEEK_OUTPUT_PRESETS: &[(&str, &str)] = &[
+    ("default", "Model default"),
+    ("2048", "2,048"),
+    ("4096", "4,096"),
+    ("8192", "8,192"),
+    ("16384", "16,384"),
+    ("32768", "32,768"),
+];
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunRequest {

@@ -1,9 +1,10 @@
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
-import { randomUUID } from 'node:crypto';
-import { dirname, resolve, join, isAbsolute } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { dirname, resolve, join, isAbsolute, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { readFile, writeFile, mkdir, mkdtemp, rm, realpath } from 'node:fs/promises';
 
 const VERSION = '0.2.2-rc.3';
 const models = new Set(['deepseek-flash', 'deepseek-v4-pro']);
@@ -73,6 +74,7 @@ let notifications;
 let notificationTask;
 let stopped = false;
 let armedGoal = false;
+let inlineImages = false;
 const secrets = new Set();
 
 function send(frame) {
@@ -83,6 +85,47 @@ function diagnostic(error) {
   let text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   for (const secret of secrets) if (secret.length > 3) text = text.replaceAll(secret, '[redacted]');
   return text.slice(-12000);
+}
+
+// Tool images in the pinned SDK's session events are durable attachment
+// references, not URLs. Read only verified content-addressed objects in the
+// selected DSH home, and never read a tool-supplied path or fetch a URL.
+function resultImages(content, home) {
+  const images = [];
+  let remaining = 4 * 1024 * 1024;
+  const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+  const seen = new Set();
+  if (!Array.isArray(content)) return images;
+  for (const block of content.slice(0, 128)) {
+    if (images.length >= 4) break;
+    if (block?.type !== 'image' || block.offloaded) continue;
+    const ref = block.attachment;
+    const hash = typeof ref?.attachmentId === 'string' && /^sha256:([a-f0-9]{64})$/.exec(ref.attachmentId)?.[1];
+    const extension = Object.hasOwn(extensions, ref?.mediaType) && extensions[ref.mediaType];
+    if (!hash || !extension || seen.has(hash) || !Number.isSafeInteger(ref.bytes) || ref.bytes <= 0 || ref.bytes > remaining
+      || !Number.isSafeInteger(ref.width) || !Number.isSafeInteger(ref.height)
+      || ref.width <= 0 || ref.height <= 0 || ref.width * ref.height > 16_777_216) continue;
+    seen.add(hash);
+    let file;
+    try {
+      const path = join(home, 'attachments', 'v1', 'objects', hash.slice(0, 2), hash);
+      if (!lstatSync(path).isFile()) continue;
+      // Synchronous bounded reads preserve the sidecar's event/terminal order;
+      // nonblocking/no-follow guards also prevent FIFO/symlink races on POSIX.
+      file = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+      const info = fstatSync(file);
+      if (!info.isFile() || info.size !== ref.bytes) continue;
+      const bytes = Buffer.alloc(ref.bytes);
+      const bytesRead = readSync(file, bytes, 0, bytes.length, 0);
+      if (bytesRead !== bytes.length || createHash('sha256').update(bytes).digest('hex') !== hash) continue;
+      const label = typeof ref.name === 'string' ? ref.name.split(/[\\/]/).at(-1).slice(0, 120).replace(/[\x00-\x1f\x7f]/g, '') : '';
+      const stem = label.replace(/\.[^.]+$/, '') || `image-${images.length + 1}`;
+      images.push({ name: `${stem}.${extension}`, dataBase64: bytes.toString('base64') });
+      remaining -= bytesRead;
+    } catch { /* unavailable/corrupt previews keep the original result text */ }
+    finally { if (file !== undefined) closeSync(file); }
+  }
+  return images;
 }
 
 async function hostRequest(method, params, signal) {
@@ -120,10 +163,11 @@ async function start(config) {
   } else if (typeof config.model !== 'string' || !/^[\w.:/-]{1,128}$/.test(config.model)) {
     throw new Error('Unsupported model for this provider route');
   }
+  inlineImages = provider === 'deepseek-official' && config.model === 'deepseek-flash';
   if (!['supervised', 'auto-accept-edits', 'full-access'].includes(config.access)) throw new Error('Unknown access mode');
   // The store is the authority once it is shared; a fenced run has only the
   // environment to read its key from.
-  if (!shared && provider === 'deepseek-official' && !process.env.DEEPSEEK_API_KEY?.trim()) throw new Error('Set DEEPSEEK_API_KEY before starting DeepSeek Harness');
+  if (!config.commandsOnly && !shared && provider === 'deepseek-official' && !process.env.DEEPSEEK_API_KEY?.trim()) throw new Error('Set DEEPSEEK_API_KEY before starting DeepSeek Harness');
   // The official adapter and host-selected gateway routes use different
   // effort vocabularies. Keep the gateway's model validation authoritative.
   const efforts = provider === 'deepseek-official'
@@ -161,6 +205,10 @@ async function start(config) {
   await writeFile(environmentPath, config.environmentSource, { mode: 0o600 });
   const { runtimeEnvironment } = await import(pathToFileURL(environmentPath).href);
   const environment = { ...runtimeEnvironment(process.env), DSH_PERMISSION_MODE: config.sandbox };
+  if (config.commandsOnly) {
+    environment.DEEPSEEK_API_KEY = 'manifest-probe-only';
+    environment.DEEPSEEK_BASE_URL = 'http://127.0.0.1:9/anthropic';
+  }
   // A title run boots the standalone `sdk-minimal` profile: none of the `sdk`
   // profile's zeron-policy, credentials, plugin, web, or MCP rows exist there
   // to patch, so its per-run patch only switches off the agent tools the
@@ -209,7 +257,25 @@ async function start(config) {
     delete environment.DEEPSEEK_BASE_URL;
     patch.unshift(...await sharedProviders(config.dshHome, require));
     patch.at(-1).insert[0].config.catalog = join(runtimeDirectory, 'catalog.json');
-    if (!config.catalogOnly) patch.at(-1).insert[0].config.catalogProvider = provider;
+    if (!config.catalogOnly) {
+      patch.at(-1).insert[0].config.catalogProvider = provider;
+      patch.at(-1).insert[0].config.catalogModel = config.model;
+    }
+  }
+  if (!title && config.controlSource && config.childControlSource) {
+    const controlPath = join(runtimeDirectory, 'control.mjs');
+    await writeFile(controlPath, config.controlSource, { mode: 0o600 });
+    await writeFile(join(runtimeDirectory, 'child_control.mjs'), config.childControlSource, { mode: 0o600 });
+    const slash = config.slashSource ? pathToFileURL(join(runtimeDirectory, 'slash.mjs')).href : undefined;
+    if (slash) await writeFile(join(runtimeDirectory, 'slash.mjs'), config.slashSource, { mode: 0o600 });
+    const team = config.teamControlSource && !config.commandsOnly && !config.catalogOnly
+      ? pathToFileURL(join(runtimeDirectory, 'team_control.mjs')).href
+      : undefined;
+    if (team) await writeFile(join(runtimeDirectory, 'team_control.mjs'), config.teamControlSource, { mode: 0o600 });
+    patch.splice(patch.findIndex(row => row.id === 'sdk-jsonrpc-server'), 1,
+      { id: 'sdk-jsonrpc-server', disabled: true });
+    patch.push({ insert: [{ id: 'zeron-sdk-control', name: pathToFileURL(controlPath).href,
+      config: { root: config.sessionId, slash, team } }] });
   }
   let yaml = patch.map(row => `- ${JSON.stringify(row)}`).join('\n') + '\n';
   const names = new Set();
@@ -271,7 +337,8 @@ async function start(config) {
     const { setTimeout: delay } = await import('node:timers/promises');
     await writeFile(join(runtimeDirectory, 'catalog.json.ready'), '', { mode: 0o600 });
     let rows;
-    for (let i = 0; i < 200 && !rows; i++) {
+    // Allow the provider-list deadline plus the exact-metadata budget.
+    for (let i = 0; i < 260 && !rows; i++) {
       try { rows = JSON.parse(await readFile(join(runtimeDirectory, 'catalog.json'), 'utf8')); }
       catch { await delay(50); }
     }
@@ -282,10 +349,43 @@ async function start(config) {
       process.stdin.destroy();
       return;
     }
-    if (!rows.some(row => row.provider === provider && row.model === config.model))
-      throw new Error('This local DSH model is unavailable. Refresh the DeepSeek model list.');
+    const route = rows.find(row => row.provider === provider && row.model === config.model);
+    if (!route) throw new Error('This local DSH model is unavailable. Refresh the DeepSeek model list.');
+    if (config.reasoningEffort && !route.reasoningEfforts?.includes(config.reasoningEffort))
+      throw new Error('The local DSH model did not advertise this reasoning setting. Refresh the DeepSeek model list.');
+    inlineImages = route.imageInput === true;
   }
   session = config.resume ? await resume(config.sessionId) : harness.session(config.sessionId);
+  if (config.commandsOnly) {
+    // getWorkingDirectory creates the SDK's scoped agent without a prompt.
+    await session.getWorkingDirectory();
+    send({ type: 'commands', rows: (await activeCommands()).rows });
+    await close();
+    process.stdin.destroy();
+    return;
+  }
+  let teamBoard = false;
+  let boardDirty = false;
+  let boardRead;
+  let boardSeq = -2;
+  const publishBoard = board => {
+    if (!stopped && board?.sessionId === session.id && board.asOfSeq > boardSeq) {
+      boardSeq = board.asOfSeq;
+      send({ type: 'teamBoard', board });
+    }
+  };
+  const refreshBoard = () => {
+    if (stopped || !teamBoard) return;
+    boardDirty = true;
+    boardRead ??= (async () => {
+      while (boardDirty && !stopped) {
+        boardDirty = false;
+        try {
+          publishBoard(await harness.client.request('zeron/teamSnapshot', { sessionId: session.id }, 5000));
+        } catch { return; }
+      }
+    })().finally(() => { boardRead = undefined; if (boardDirty) refreshBoard(); });
+  };
   notifications = harness.client.subscribeSessionTree(session.id);
   notificationTask = (async () => {
     for await (const notification of notifications) {
@@ -297,7 +397,15 @@ async function start(config) {
         if (change?.goal?.phase !== 'active') armedGoal = false;
         else if (change.operation === 'create' || change.operation === 'resume') armedGoal = true;
       }
-      send({ type: 'notification', ...notification });
+      if (method === 'session.event' && params.sessionId === session.id
+          && ['team/mode', 'team/task'].includes(params.event?.type)) refreshBoard();
+      if (method === 'session.event' && params.event?.type === 'tool/result') {
+        const data = params.event.data;
+        const zeronImages = resultImages(data?.message?.content, config.dshHome);
+        send({ type: 'notification', method, params: { ...params, zeronImages } });
+      } else {
+        send({ type: 'notification', ...notification });
+      }
     }
   })();
   void notificationTask.catch(error => { if (!stopped) void fail(error); });
@@ -322,7 +430,55 @@ async function start(config) {
       if (plan.finishReason === 'error') throw new Error('Unable to leave DeepSeek plan mode');
     }
   }
-  send({ type: 'ready', sessionId: session.id });
+  const capabilities = !title && config.controlSource
+    ? await harness.client.request('zeron/capabilities', {}, 5000).catch(() => null)
+    : null;
+  teamBoard = capabilities?.teamControl === true;
+  if (teamBoard) {
+    const selected = config.agentTeams;
+    let board;
+    try {
+      board = typeof selected === 'boolean'
+        ? await harness.client.request('zeron/teamSetEnabled', { sessionId: session.id, enabled: selected }, 5000)
+        : await harness.client.request('zeron/teamSnapshot', { sessionId: session.id }, 5000);
+    } catch {
+      if (typeof selected === 'boolean') throw new Error('Could not apply the requested Agent Teams mode; refresh and retry');
+    }
+    publishBoard(board);
+  } else if (typeof config.agentTeams === 'boolean' && !title) {
+    throw new Error('Agent Teams is unavailable in this DeepSeek runtime');
+  }
+  const folder = config.resume && !title ? await resumedFolderNotice(config.cwd) : undefined;
+  if (stopped) return;
+  send({ type: 'ready', sessionId: session.id, childControl: capabilities?.childControl === true });
+  if (folder) send({ type: 'notice', kind: 'workingDirectory', text: folder + '\n\n' });
+}
+
+// This RPC can create a session, so never probe before resume succeeds. Its
+// result is display-only: keep the host's project, policy and MCP roots intact.
+async function resumedFolderNotice(project) {
+  try {
+    const { cwd } = await harness.client.request('session/working-directory/get', { sessionId: session.id }, 3000);
+    if (typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.includes('\0')) return;
+    const root = await realpath(project);
+    const path = relative(root, cwd);
+    const fromProject = relative(project, cwd);
+    if (!path || !fromProject) return;
+    // Never send an external absolute path (including a different drive) to
+    // the chat, or read an external target just to decorate a status message.
+    const outside = 'DeepSeek resumed outside the Zeron project. The project has not changed.';
+    const external = part => isAbsolute(part) || part === '..' || part.startsWith('..' + sep);
+    if (external(path) && external(fromProject)) return outside;
+    const local = relative(root, await realpath(cwd));
+    if (!local) return;
+    if (external(local)) return outside;
+    if (local.length > 180 || /[\p{C}`\u2028\u2029]/u.test(local) || [...secrets].some(secret => local.includes(secret)))
+      return 'DeepSeek resumed in a project subfolder.';
+    return 'DeepSeek resumed in `./' + local.split(sep).join('/') + '`.';
+  } catch {
+    // Optional metadata only. SDK errors can include paths and stderr.
+    return undefined;
+  }
 }
 
 // The SDK reports a session its store no longer has as `session "<id>" not
@@ -347,6 +503,10 @@ function refusesCommand(prompt, names, message) {
   if (new RegExp(`^\\s*/(?:${alternatives})(?:\\s|$)`, 'u').test(prompt)) throw new Error(message);
 }
 
+async function activeCommands() {
+  return await harness.client.request('zeron/commands', { sessionId: session.id }, 8000);
+}
+
 async function prompt(command) {
   await startup;
   if (stopped) return;
@@ -354,12 +514,27 @@ async function prompt(command) {
   // The same rule for plan: the run's flag is set once, at start, and a
   // prompt that reads the command would otherwise toggle the runtime's mode.
   refusesCommand(command.prompt, ['plan', '计划'], 'Plan mode is set by Zeron when a run starts');
+  if (launch.slashSource && !launch.title) {
+    const invocation = /^\s*\/([\p{L}][\p{L}\p{N}_-]*)(?:\s|$)/u.exec(command.prompt);
+    if (invocation) {
+      const { rows, known } = await activeCommands();
+      const spelling = invocation[1];
+      const item = rows.find(row => row.spellings.includes(spelling));
+      // Bare paths and skill/prompt spellings are not necessarily commands.
+      // Only reject registered command names and reserved DSH spellings.
+      if (!item && (known.includes(spelling) ||
+          ['goal', '目标', 'compact', '压缩', 'export', '导出', 'feedback', '反馈'].includes(spelling)))
+        throw new Error('This slash command is unavailable in the DeepSeek SDK profile');
+      if (item?.name === 'compact' && command.prompt.trim().split(/\s/u).length !== 1)
+        throw new Error('/compact does not take an argument');
+    }
+  }
   const input = [{ type: 'text', text: command.prompt }];
   for (const path of command.attachments ?? []) {
     const extension = path.split('.').at(-1).toLowerCase();
     const mimeType = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }[extension];
     if (!mimeType) continue;
-    if (launch.model !== 'deepseek-flash') throw new Error('This DeepSeek model does not support image input');
+    if (!inlineImages) throw new Error('This DeepSeek model does not support image input');
     const bytes = await readFile(path);
     if (bytes.length > 20 * 1024 * 1024) throw new Error('Image attachment exceeds 20 MiB');
     input.push({ type: 'image', data: bytes.toString('base64'), mimeType });
@@ -417,7 +592,20 @@ const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 lines.on('line', line => {
   try {
     const command = JSON.parse(line);
-    if (command.type === 'answer') {
+    if (command.type === 'childControl') {
+      void (async () => {
+        try {
+          if (!session || stopped) throw new Error('No active DeepSeek chat');
+          const result = await harness.client.request('zeron/childControl', {
+            sessionId: session.id, childSessionId: command.childSessionId,
+            action: command.action, text: command.text,
+          }, 8000);
+          send({ type: 'childControlResult', id: command.id, result });
+        } catch (error) {
+          send({ type: 'childControlResult', id: command.id, error: diagnostic(error) });
+        }
+      })();
+    } else if (command.type === 'answer') {
       requests.get(command.id)?.(command.result ?? { cancelled: true });
     } else if (command.type === 'stop') {
       void close(command.pauseGoal === true).then(() => { send({ type: 'stopped' }); process.exit(0); }, fail);
@@ -433,4 +621,4 @@ lines.on('line', line => {
     } else throw new Error('Unknown DeepSeek sidecar command');
   } catch (error) { void fail(error); }
 });
-lines.on('close', () => { if (launch?.catalogOnly) return; void close().catch(error => { send({ type: 'error', message: diagnostic(error) }); process.exitCode = 1; }); });
+lines.on('close', () => { if (launch?.catalogOnly || launch?.commandsOnly) return; void close().catch(error => { send({ type: 'error', message: diagnostic(error) }); process.exitCode = 1; }); });

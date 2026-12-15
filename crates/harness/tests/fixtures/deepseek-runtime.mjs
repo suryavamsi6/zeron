@@ -56,6 +56,13 @@ async function handle(request) {
     sessions.add(params.sessionId);
     return reply(id, {});
   }
+  if (method === 'session/working-directory/get') {
+    assert.ok(sessions.has(params.sessionId));
+    if (params.sessionId === 'cwd-error') return failure(id, 'private-directory-diagnostic');
+    if (params.sessionId === 'cwd-secret') return reply(id, { cwd: join(process.cwd(), 'synthetic-not-live') });
+    if (params.sessionId === 'cwd-outside') return reply(id, { cwd: join(process.env.DSH_HOME, 'private') });
+    return reply(id, { cwd: process.cwd() });
+  }
   assert.equal(method, 'session/query');
   const sessionId = params.sessionId;
   const text = params.contentBlocks.filter(b => b.type === 'text').map(b => b.text).join('');
@@ -152,6 +159,28 @@ async function handle(request) {
     event(sessionId, 'tool/call', { callId: 'call-1', name: 'bash', arguments: '{"command":"true"}' });
     const answer = await serverRequest('approval/request', { sessionId, toolName: 'bash', callId: 'call-1', reason: 'test command' });
     event(sessionId, 'tool/result', { message: { toolCallId: 'call-1', isError: answer.outcome !== 'allowed-once', content: [{ type: 'text', text: answer.outcome }] } });
+  }
+  if (text === 'bad-tool-image') {
+    const hash = 'a'.repeat(64);
+    const dir = join(process.env.DSH_HOME, 'attachments', 'v1', 'objects', 'aa');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, hash), 'xxxx');
+    event(sessionId, 'tool/call', { callId: 'bad-preview', name: 'read_image', arguments: '{"file_path":"test.png"}' });
+    event(sessionId, 'tool/result', { message: { toolCallId: 'bad-preview', isError: false, content: [
+      { type: 'text', text: 'Fallback' },
+      { type: 'image', attachment: { attachmentId: `sha256:${hash}`, mediaType: 'image/png', bytes: 4, width: 1, height: 1 } },
+    ] } });
+  }
+  if (text === 'question-cancel') {
+    const questions = [{ id: 'choice', question: 'Which?' }];
+    const cancelled = serverRequest('user-question/ask', { requestId: 'old', sessionId, questions });
+    // The reply to this separate prompt confirms the host has seen both.
+    const active = await serverRequest('user-question/ask', { requestId: 'live', sessionId, questions });
+    assert.equal(active.answers[0].custom, 'live');
+    notify('user-question.cancelled', { requestId: 'old', sessionId });
+    await cancelled;
+    const next = await serverRequest('user-question/ask', { requestId: 'new', sessionId, questions });
+    assert.equal(next.answers[0].custom, 'new');
   }
   if (text === 'question') {
     const answer = await serverRequest('user-question/ask', { requestId: 'question-1', sessionId, questions: [{ id: 'choice', question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] });

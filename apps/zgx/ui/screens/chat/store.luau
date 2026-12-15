@@ -228,6 +228,14 @@ function M.respond_child(chat: string, request: string, decision: string, option
 	return ui.call("chat.respond_child", { chat = chat, request = request, decision = decision, option = option })
 end
 
+function M.native_team_board(session: string): any
+	return ui.call("chat.native_team_board", { session = session })
+end
+
+function M.native_child_control(session: string, child: string, action: string, text: string?): any
+	return ui.call("chat.native_child_control", { session = session, child = child, action = action, text = text })
+end
+
 function M.stop_task(session: string, task: string): any
 	return ui.call("chat.stop_task", { session = session, task = task })
 end

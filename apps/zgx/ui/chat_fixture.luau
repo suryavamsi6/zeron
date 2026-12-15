@@ -432,6 +432,9 @@ stub.warm_taken = function(id: string)
 end
 stub.send = function(req: any)
 	note(`send:{req.session or "new"}:{req.text}`)
+	if req.options and req.options.webSearch then
+		note(`search:{req.session}:{req.options.webSearch}|{req.options.maxTokens or "-"}`)
+	end
 	if req.at or req.issued_at or req.sent_at or req.expires_at then
 		note(`stamped:{req.text}`)
 	end
@@ -452,11 +455,11 @@ stub.send = function(req: any)
 	for _, a in req.appshots or {} do
 		note(`appshot:{a.app}|{a.title or "-"}|{a.path}|{if a.text then "text" else "-"}`)
 	end
-	if req.session and not req.fresh and (req.model or req.effort or req.fast ~= nil) then
+	if req.session and not req.fresh and (req.model or req.effort or req.fast ~= nil or req.options) then
 		note(`took:{req.session}:{req.harness or "-"}|{req.model or "-"}|{req.effort or "-"}`)
 		if not (META[req.session] and META[req.session].running) then
 			local patch: { [string]: any } = {}
-			for _, k in { "harness", "model", "effort", "fast" } do
+			for _, k in { "harness", "model", "effort", "fast", "options" } do
 				if req[k] ~= nil then
 					patch[k] = req[k]
 				end
@@ -1240,6 +1243,16 @@ ui.command {
 	title = "A DeepSeek session with no model",
 	run = function()
 		META.s3 = { title = "DeepSeek chat", project = "atlas", agent = "deepseek", harness = "deepseek", access = "supervised", plan = false }
+		TRANSCRIPTS.s3 = { { id = "z1", role = "user", text = "Hi" } }
+		seed()
+	end,
+}
+ui.command {
+	id = "deepseek_search_disabled",
+	title = "A DeepSeek chat with saved search Off",
+	run = function()
+		META.s3 = { title = "DeepSeek chat", project = "atlas", agent = "deepseek", harness = "deepseek",
+			access = "supervised", options = { webSearch = "off", maxTokens = "4096" } }
 		TRANSCRIPTS.s3 = { { id = "z1", role = "user", text = "Hi" } }
 		seed()
 	end,

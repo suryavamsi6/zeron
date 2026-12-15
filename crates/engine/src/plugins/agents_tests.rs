@@ -422,6 +422,10 @@ async fn agents_setting_a_model_checks_it_against_the_catalog_and_is_told_with_b
     f.grant("watcher", &[MODELS_READ]);
     f.agents.observe_chats(&f.host.chats());
     f.agents.listen("watcher", Target::Service, &[("@1".into(), "model.changed".into(), json!({}))]);
+    let denied = f.op("p", json!({
+        "op": "set_model", "chat": "c1", "model": "sonnet", "options": {"agentTeams": "on"}
+    })).await.unwrap_err();
+    assert_eq!(denied.reason, reason::BAD_CALL);
     let set = f
         .op("p", json!({ "op": "set_model", "chat": "c1", "model": "sonnet", "effort": "high", "options": { "fast": "on" } }))
         .await

@@ -31,6 +31,10 @@ or second login in Zeron. Zeron's normal tool approvals still apply.
   it overlays `llm-pi-ai` provider rows from web, desktop, then SDK (later
   definitions win), plus registered `dsh-opencode-go` adapters. Use credential
   references, not inline secrets. This is not a general Desktop plugin import.
+- The picker shows reasoning levels reported by the exact local adapter
+  that Zeron can represent. A local model can take image attachments only if
+  it declares image input. Zeron checks the selected route at launch; an
+  unrelated model with the same name does not inherit Flash's image support.
 - Keep the local bridge running for `dsh-model-codex`. A static model listing
   does not prove that a bridge is reachable or that a login is current.
 - Shared mode uses the standard Windows Desktop runtime when present under
@@ -45,13 +49,32 @@ or second login in Zeron. Zeron's normal tool approvals still apply.
 
 | Surface | DeepSeek Harness behavior in Zeron |
 | --- | --- |
-| Model and effort | The pinned official adapter offers Flash and V4 Pro. Minimal maps to DeepSeek's Off; Low, High, and Max are native efforts. Host-configured gateway routes retain their own model and effort validation. |
+| Model and effort | The pinned official adapter offers Flash and V4 Pro. Minimal maps to DeepSeek's Off; Low, High, and Max are native efforts. Host-configured gateway routes retain their own model and effort validation. Shared routes show recognized effort levels when the provider declares them. The model picker offers provider default or a per-response output cap (2,048 to 32,768 tokens). |
 | Composer and skills | Project skills and the configured DSH home's skills are discoverable. Flash accepts supported image attachments; V4 Pro is text-only in the pinned SDK. |
-| Streaming and tools | Text, reasoning, normalized tool activity, text tool results, and known token usage pass through Zeron. Do not assume every DSH tool-result image or rich diff is available in the transcript. |
+| Streaming and tools | Text, reasoning, tool activity, and known token usage pass through Zeron. Applied tool diffs use the native diff view for the first hunk, with bounded text for additional hunks. Supported local raster attachments appear as previews; missing, corrupt, offloaded or oversized objects preserve the text result. |
 | Plan, approvals, and questions | Plan comes from the Zeron control at run start. Permissions stay under Zeron's access policy. A declined or dismissed approval does not grant a tool call. |
 | Steering and stop | Pending follow-ups go in at a turn boundary. The pinned SDK queues prompts, not step-boundary interrupts; Stop can shut down the run. Do not report this as Codex/Claude live steering. |
 | Sessions and MCP | Resume a saved Zeron chat using its SDK session identity. Zeron mounts host-selected MCP tools. This is not a general import of unrelated DSH web sessions or plugins. |
-| Subagents | In-process child lifecycle maps to named, reopenable transcripts. Nested names retain their parent path in Zeron's flat Subagents list. The pinned SDK does not offer a general-purpose RPC for directly steering or stopping an arbitrary child. |
+| Subagents | In-process children appear as named, reopenable transcripts, with nested parent paths. Open a live controllable child to send a message or stop that child without stopping its parent. The controls are backed by a private host-side adapter to DSH's native child service, not a public SDK command. Finished, foreign or unsupported workers do not get controls. |
+
+## Agent Teams
+
+In a DeepSeek chat, open the model menu and choose **Agent Teams (next
+message)**. **On** unlocks the SDK's shared team task tools on the next send;
+**Off** hides them without deleting tasks or stopping subagents. **Use saved
+mode** preserves the SDK session's own selection; new sessions start off.
+Choosing a mode doesn't run the model or start workers. Ask the agent to
+divide work among teammates and record it on the board. Zeron still applies
+the chat's normal approval and workspace policy to tool calls.
+
+Open **Chat Lanes** to see the read-only team board for the current Zeron
+runtime. It shows task status, owner, blockers, and overlapping-work
+warnings. **Refresh tasks** reads the latest snapshot without prompting the
+model. If the runtime has been retired or the device is offline, send
+another message after reconnecting; the board is stored by the SDK, not
+synced separately by Zeron. Agent Teams share the checkout; path warnings
+are not file locks. This does not enable plugin self-install or add a
+scheduler.
 
 ## Native goals
 
@@ -65,6 +88,24 @@ rounds until it finishes or you stop it. Native compaction is also available
 through `/compact`.
 
 These are managed SDK features, not a copy of the official web UI.
+
+## Web search
+
+Use the globe beside the send controls in a DeepSeek chat. Hover to see
+whether search is on or off; click to change it for subsequent messages in
+that chat. Search is on by default. Turning it off does not disable fetching
+a link. The model picker still holds the model and output limit.
+
+## Native slash commands
+
+Type `/` in the composer to discover commands registered by the pinned SDK
+for a probe session. The normal Zeron picker is used, and before a command is
+sent the sidecar verifies the exact chat's effective command identities.
+`/goal` and `/compact` use DSH's native routing and cannot silently become
+ordinary model prompts when absent. Plan and permissions stay controlled by
+Zeron. Desktop-only commands and arbitrary plugin handlers aren't exposed:
+the SDK's public query protocol doesn't dispatch those handlers, and mounting
+a provider isn't permission for it to perform arbitrary command side effects.
 
 ## Verification
 
