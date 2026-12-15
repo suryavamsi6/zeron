@@ -111,7 +111,7 @@ impl EngineRpc {
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
                     };
-                    if let Some(options) = config["modelOptions"].as_object_mut() {
+                    if let Some(options) = config.get_mut("modelOptions").and_then(Value::as_object_mut) {
                         options.remove("agentTeams");
                     }
                     if let Some((max_sandbox, max_access)) = calling.as_ref().and_then(|c| c.ceiling) {
@@ -151,7 +151,7 @@ impl EngineRpc {
                         request["autoApprove"] = json!(false);
                         request["mcp"] = Value::Null;
                         request["extraMcp"] = json!([]);
-                        if let Some(options) = request["modelOptions"].as_object_mut() {
+                        if let Some(options) = request.get_mut("modelOptions").and_then(Value::as_object_mut) {
                             options.remove("agentTeams");
                         }
                         // Apply only the person's stored selection; never an agent's
@@ -493,6 +493,12 @@ mod tests {
             }))
         }).await.unwrap();
         assert_eq!(gated["command"]["request"]["modelOptions"], json!({"webSearch":"off"}));
+        let omitted = with_caller(agent("parent"), async {
+            rpc.agent_gate(methods::QUEUE_COMMAND, json!({
+                "chatId": "parent", "command": {"kind":"run", "request":{"prompt":"test"}}
+            }))
+        }).await.unwrap();
+        assert!(omitted["command"]["request"].get("modelOptions").is_none());
         core.sessions.shutdown().await;
     }
 
