@@ -15,6 +15,32 @@ login is required. `ZERON_DEEPSEEK_HOME` overrides the isolated DSH home;
 `ZERON_DEEPSEEK_SDK_DIR` overrides the managed install location. Do not point
 the install override at an unrelated Node project.
 
+## Use local DeepSeek providers (optional)
+
+On the machine running Zeron, finish signing in through DSH first. Install
+the managed SDK as above, then enable **Use local DeepSeek providers** in
+DeepSeek settings. Refresh models and pick a provider/model for a new chat.
+Flash and V4 Pro retain their usual isolated API-key path by default.
+
+This switch trusts installed SDK plugins and the local DSH runtime. Only
+enable it for a home you control. Discovery can contact configured provider
+catalogs. DSH reads its own credential store; there is no OAuth-token export
+or second login in Zeron. Zeron's normal tool approvals still apply.
+
+- Zeron looks at absolute `DSH_HOME`, otherwise `~/.dsh`. In the SDK profile
+  it overlays `llm-pi-ai` provider rows from web, desktop, then SDK (later
+  definitions win), plus registered `dsh-opencode-go` adapters. Use credential
+  references, not inline secrets. This is not a general Desktop plugin import.
+- Keep the local bridge running for `dsh-model-codex`. A static model listing
+  does not prove that a bridge is reachable or that a login is current.
+- Shared mode uses the standard Windows Desktop runtime when present under
+  `%LOCALAPPDATA%\Programs\DeepSeek Harness` (0.3.0-rc.2 layout), otherwise
+  the pinned 0.2.2-rc.3 runtime. The SDK client remains pinned. Incompatible
+  plugins, missing credentials or a timed-out catalog can leave only the
+  managed choices. Check the provider in DSH and refresh after changes.
+- Disable the switch to block new local launches. Stop any running local
+  chats separately. Host-configured gateway routes are not overridden.
+
 ## Desktop parity
 
 | Surface | DeepSeek Harness behavior in Zeron |

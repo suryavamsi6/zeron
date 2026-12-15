@@ -21,6 +21,44 @@ async function gatewayRoutes(dshHome) {
   }
 }
 
+// Import only the two provider adapters, never Desktop UI, marketplace,
+// permission or agent-loop patches. Leave keys/OAuth records in DSH's store.
+async function sharedProviders(home, require) {
+  const { parse } = require('yaml');
+  const providers = Object.create(null);
+  let go, goEntry, sdkGo = false;
+  for (const profile of ['web', 'desktop', 'sdk']) {
+    const dir = join(home, 'profiles', profile);
+    const read = file => readFile(join(dir, file), 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return '';
+    });
+    const manifest = JSON.parse((await read('package.json')) || '{}');
+    const active = manifest.dsh?.profile?.bundles?.includes('dsh-opencode-go');
+    if (active && profile === 'sdk') sdkGo = true;
+    else if (active) {
+      const entry = join(dir, 'node_modules', 'dsh-opencode-go', 'lib', 'index.js');
+      if (await read('node_modules/dsh-opencode-go/package.json')) goEntry = pathToFileURL(entry).href;
+    }
+    const text = await read('cordis.patch.yml');
+    for (const block of text.split(/^(?=- )/m)) {
+      if (!/^- id: (llm-pi-ai|opencode-go)\s*$/m.test(block)) continue;
+      const [row] = parse(block, { maxAliasCount: 10 });
+      if (!row?.config || row.disabled) continue;
+      // Only normal credential references are portable. Do not materialize
+      // inline tokens, arbitrary headers or executable YAML in the overlay.
+      if (/(?:^|[,{])"(?:apiKey|headers|authorization|token|password|secret)"\s*:/i.test(JSON.stringify(row.config))) continue;
+      if (row.id === 'llm-pi-ai') Object.assign(providers, row.config.providers);
+      if (row.id === 'opencode-go' && active) go = row.config;
+    }
+  }
+  const rows = [];
+  if (Object.keys(providers).length) rows.push({ id: 'llm-pi-ai', config: { providers } });
+  if (goEntry && !sdkGo) rows.push({ insert: [{ id: 'opencode-go', name: goEntry, config: go ?? {} }] });
+  if (sdkGo && go) rows.push({ id: 'opencode-go', config: go });
+  return rows;
+}
+
 const sdkRoot = resolve(process.argv[1].endsWith('shim.mjs') ? process.argv[2] : process.argv[1]);
 const testRuntime = process.argv[1].endsWith('shim.mjs') ? process.argv[3] : process.argv[2];
 const requests = new Map();
@@ -166,6 +204,13 @@ async function start(config) {
     { id: 'sdk-jsonrpc-server', inject: ['sdkAppStartup', 'loader', 'zeronPolicy'] },
     { insert: [{ id: 'zeron-policy', name: pathToFileURL(policyPath).href, config: { access: config.access, captains: config.captains } }] },
   ];
+  if (config.localProfile && shared && !title) {
+    delete environment.DEEPSEEK_API_KEY;
+    delete environment.DEEPSEEK_BASE_URL;
+    patch.unshift(...await sharedProviders(config.dshHome, require));
+    patch.at(-1).insert[0].config.catalog = join(runtimeDirectory, 'catalog.json');
+    if (!config.catalogOnly) patch.at(-1).insert[0].config.catalogProvider = provider;
+  }
   let yaml = patch.map(row => `- ${JSON.stringify(row)}`).join('\n') + '\n';
   const names = new Set();
   for (const [index, mcp] of (title ? [] : (config.mcp ?? [])).entries()) {
@@ -193,11 +238,18 @@ async function start(config) {
   // no adapter here ("no adapter registered for provider"). Carry the pi-ai
   // entry across: the credential store is shared, the settings are not. A
   // title run keeps its tool switches as the whole patch.
-  if (!title) yaml += await gatewayRoutes(config.dshHome);
+  if (!title && !config.localProfile) yaml += await gatewayRoutes(config.dshHome);
   const patchPath = join(runtimeDirectory, 'cordis.patch.yml');
   await writeFile(patchPath, yaml, { mode: 0o600 });
   for (const [key, value] of Object.entries(environment)) if (/key|token|secret/i.test(key) && value) secrets.add(value);
+  let carrier = {};
+  if (config.localProfile && config.carrierSource) {
+    const file = join(runtimeDirectory, 'carrier.mjs');
+    await writeFile(file, config.carrierSource, { mode: 0o600 });
+    carrier = await (await import(pathToFileURL(file).href)).resolveCarrier();
+  }
   harness = new DeepSeekHarness({
+    ...carrier,
     profile: title ? 'sdk-minimal' : 'sdk', dshHome: config.dshHome, cwd: config.cwd, processCwd: config.cwd,
     provider, model: config.model,
     ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
@@ -215,6 +267,24 @@ async function start(config) {
   });
   await harness.start();
   if (stopped) return;
+  if (config.localProfile && shared) {
+    const { setTimeout: delay } = await import('node:timers/promises');
+    await writeFile(join(runtimeDirectory, 'catalog.json.ready'), '', { mode: 0o600 });
+    let rows;
+    for (let i = 0; i < 200 && !rows; i++) {
+      try { rows = JSON.parse(await readFile(join(runtimeDirectory, 'catalog.json'), 'utf8')); }
+      catch { await delay(50); }
+    }
+    if (!rows) throw new Error('Failed to read the DSH model catalog');
+    if (config.catalogOnly) {
+      send({ type: 'catalog', rows });
+      await close();
+      process.stdin.destroy();
+      return;
+    }
+    if (!rows.some(row => row.provider === provider && row.model === config.model))
+      throw new Error('This local DSH model is unavailable. Refresh the DeepSeek model list.');
+  }
   session = config.resume ? await resume(config.sessionId) : harness.session(config.sessionId);
   notifications = harness.client.subscribeSessionTree(session.id);
   notificationTask = (async () => {
@@ -363,4 +433,4 @@ lines.on('line', line => {
     } else throw new Error('Unknown DeepSeek sidecar command');
   } catch (error) { void fail(error); }
 });
-lines.on('close', () => { void close().catch(error => { send({ type: 'error', message: diagnostic(error) }); process.exitCode = 1; }); });
+lines.on('close', () => { if (launch?.catalogOnly) return; void close().catch(error => { send({ type: 'error', message: diagnostic(error) }); process.exitCode = 1; }); });

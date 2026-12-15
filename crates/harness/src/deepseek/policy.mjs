@@ -145,5 +145,31 @@ export function apply(ctx, config) {
   ctx.tools.guard(exec => ownsDenial(exec, config.captains)
     ?? (requiresApproval(config.access, exec.name) && !approved.has(exec.token)
       ? 'Zeron requires explicit approval for this tool invocation' : undefined));
+  if (config.catalog) void publishCatalog(ctx, config.catalog, config.catalogProvider).catch(() => {});
   ctx.provide('zeronPolicy', { ready: true });
+}
+
+// SDK RPC has no model-list method. Enumerate the actual adapters inside
+// this exact SDK process before unblocking the JSON-RPC startup dependency.
+async function publishCatalog(ctx, path, selected) {
+  const { writeFile, access } = await import('node:fs/promises');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  // Wait for the SDK startup handshake, not a fixed delay: plugin loading
+  // can be slow on cold launches and the policy starts before the adapters.
+  for (let i = 0; i < 600; i++) {
+    try { await access(path + '.ready'); break; }
+    catch { if (i === 599) return; await delay(50); }
+  }
+  const list = await Promise.all(ctx.llm.listProviders().map(async provider => {
+    if (selected && selected !== provider.id) return [];
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(provider.id) || provider.id === 'deepseek-official') return [];
+    try {
+      const models = await Promise.race([ctx.llm.listModels(provider.id), delay(8500, [], { ref: false })]);
+      return models.filter(m => /^[\w.:/-]{1,128}$/.test(m.id)).map(m => ({
+        provider: provider.id, name: String(provider.name ?? provider.id).slice(0, 128),
+        model: m.id, label: String(m.name ?? m.id).slice(0, 160),
+      }));
+    } catch { return []; }
+  }));
+  await writeFile(path, JSON.stringify(list.flat().slice(0, 2048)), { mode: 0o600 });
 }

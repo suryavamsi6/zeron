@@ -1,4 +1,7 @@
 mod normalize;
+mod shared;
+pub use shared::{set_shared_enabled, shared_enabled};
+const CARRIER: &str = include_str!("carrier.mjs");
 
 use std::{
     collections::BTreeMap,
@@ -185,7 +188,7 @@ impl Default for DeepSeekHarness {
     }
 }
 
-fn launch_environment(request: &RunRequest) -> Result<BTreeMap<OsString, OsString>, HarnessError> {
+fn base_environment() -> BTreeMap<OsString, OsString> {
     let allowed = |key: &str| {
         matches!(
             key,
@@ -220,9 +223,13 @@ fn launch_environment(request: &RunRequest) -> Result<BTreeMap<OsString, OsStrin
                 | "DEEPSEEK_BASE_URL"
         ) || key.starts_with("LC_")
     };
-    let mut env: BTreeMap<_, _> = std::env::vars_os()
+    std::env::vars_os()
         .filter(|(key, _)| allowed(&key.to_string_lossy()))
-        .collect();
+        .collect()
+}
+
+fn launch_environment(request: &RunRequest) -> Result<BTreeMap<OsString, OsString>, HarnessError> {
+    let mut env = base_environment();
     for (key, value) in &request.env {
         if matches!(
             key.as_str(),
@@ -253,6 +260,10 @@ fn launch_environment(request: &RunRequest) -> Result<BTreeMap<OsString, OsStrin
                 env.insert(key.into(), value.into());
             }
         }
+    }
+    if request.env.contains_key("ZERON_DEEPSEEK_LOCAL_PROFILE") {
+        env.remove(std::ffi::OsStr::new("DEEPSEEK_API_KEY"));
+        env.remove(std::ffi::OsStr::new("DEEPSEEK_BASE_URL"));
     }
     Ok(env)
 }
@@ -335,7 +346,8 @@ fn configuration(request: &RunRequest, home: &Path, session: &str) -> Result<Val
         Some(ReasoningLevel::Max) => Some("max"),
         _ => {
             return Err(HarnessError::Protocol(if official {
-                "Official DeepSeek models support minimal (off), low, high, and max reasoning".into()
+                "Official DeepSeek models support minimal (off), low, high, and max reasoning"
+                    .into()
             } else {
                 "DeepSeek gateway routes support minimal, low, medium, high, xhigh, and max reasoning".into()
             }));
@@ -382,6 +394,10 @@ fn configuration(request: &RunRequest, home: &Path, session: &str) -> Result<Val
         "sandbox": request.sandbox, "policySource": POLICY, "environmentSource": ENVIRONMENT,
         "mcp": request.mcp.iter().chain(request.extra_mcp.iter()).collect::<Vec<_>>()
     });
+    if request.env.contains_key("ZERON_DEEPSEEK_LOCAL_PROFILE") {
+        config["localProfile"] = true.into();
+        config["carrierSource"] = CARRIER.into();
+    }
     if let Some(effort) = effort {
         config["reasoningEffort"] = effort.into();
     }
@@ -473,15 +489,23 @@ impl Harness for DeepSeekHarness {
             && live.env == next.env
     }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
-        Ok(static_models())
+        let mut models = static_models();
+        if let Some(local) = shared::discover(&self.sdk_root).await {
+            models.extend(local);
+        }
+        Ok(models)
     }
     fn fallback_models(&self) -> Vec<Model> {
         static_models()
     }
     async fn model_catalog(&self, _force: bool) -> Result<ModelCatalog, HarnessError> {
         Ok(ModelCatalog {
-            models: static_models(),
-            source: "sdk-bundled",
+            models: self.models().await?,
+            source: if shared_enabled() {
+                "sdk-local"
+            } else {
+                "sdk-bundled"
+            },
         })
     }
     /// The dsh built-ins this sidecar can route. `/plan` is deliberately not
@@ -518,6 +542,7 @@ impl Harness for DeepSeekHarness {
             }
         }
         hash.update(SDK_VERSION);
+        shared::fingerprint(&mut hash);
         Ok(Some(ModelContext {
             hash: format!("{:x}", hash.finalize()),
             binary_path: node,
@@ -543,6 +568,8 @@ impl Harness for DeepSeekHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let mut request = request;
+        shared::stamp(&mut request)?;
         let session = request
             .resume
             .clone()

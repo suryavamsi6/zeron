@@ -1557,6 +1557,11 @@
         "label": "你的智能体",
         "terms": "账户 登录 用量 套餐 切换 移除 accounts sign in usage plan switch remove"
       },
+      "deepseek_profile": {
+        "label": "使用本机 DeepSeek 提供商",
+        "description": "使用本机 DSH 的登录信息和受信任的提供商插件。在新对话中选择模型。",
+        "unavailable": "请更新本机引擎以使用此设置。"
+      },
       "native_subagents": {
         "label": "原生子智能体",
         "terms": "子智能体 委派 侧边对话 任务 创建 subagent delegate side chats tasks spawn",
