@@ -102,7 +102,6 @@ pub(crate) fn attach_advertised_commands(
 
 fn project_dirs(harness: HarnessId) -> &'static [&'static str] {
     match harness {
-        HarnessId::DeepSeek => &[".agents/skills", ".dsh/skills"],
         HarnessId::ClaudeCode => &[".agents/skills", ".claude/commands", ".claude/skills"],
         HarnessId::Cursor => &[
             ".claude/skills",
@@ -136,10 +135,6 @@ fn discover_at(harness: HarnessId, cwd: &Path, home: &Path) -> Result<Vec<Skill>
         .map(|dir| (home.join(dir), String::new()))
         .collect();
     match harness {
-        HarnessId::DeepSeek => {
-            // Scan the same custom DSH home used by the SDK process.
-            roots.push((crate::deepseek::configured_home().join("skills"), String::new()));
-        }
         HarnessId::Antigravity => {
             roots.extend(
                 crate::acp::antigravity_skill_dirs()
@@ -258,9 +253,6 @@ fn scan_root(
         if depth > 12 {
             continue;
         }
-        if harness == HarnessId::DeepSeek && dir.file_name().is_some_and(|name| name == ".system") {
-            continue;
-        }
         let canonical = match std::fs::canonicalize(&dir) {
             Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -299,7 +291,7 @@ fn scan_root(
             }
             let legacy_commands = root.file_name().is_some_and(|name| name == "commands");
             let flat = legacy_commands
-                || (matches!(harness, HarnessId::Opencode | HarnessId::Pi | HarnessId::DeepSeek) && depth == 0);
+                || (matches!(harness, HarnessId::Opencode | HarnessId::Pi) && depth == 0);
             if entry.file_name() != "SKILL.md"
                 && !(flat && path.extension().is_some_and(|ext| ext == "md"))
             {
@@ -587,7 +579,6 @@ mod tests {
             HarnessId::Hermes,
             HarnessId::Antigravity,
             HarnessId::Pi,
-            HarnessId::DeepSeek,
             HarnessId::Omp,
         ] {
             let mut skills = vec![Skill {
@@ -737,7 +728,6 @@ mod tests {
             HarnessId::Grok,
             HarnessId::Hermes,
             HarnessId::Pi,
-            HarnessId::DeepSeek,
             HarnessId::Omp,
             HarnessId::Antigravity,
             HarnessId::Opencode,
@@ -767,7 +757,6 @@ mod tests {
             HarnessId::Grok,
             HarnessId::Hermes,
             HarnessId::Pi,
-            HarnessId::DeepSeek,
             HarnessId::Omp,
             HarnessId::Antigravity,
             HarnessId::Opencode,
@@ -804,7 +793,6 @@ mod tests {
             (HarnessId::Cursor, ".cursor"),
             (HarnessId::Grok, ".grok"),
             (HarnessId::Pi, ".pi"),
-            (HarnessId::DeepSeek, ".dsh"),
             (HarnessId::Omp, ".omp"),
             (HarnessId::Opencode, ".opencode"),
         ] {

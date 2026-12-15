@@ -209,13 +209,6 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
             request.env.insert("ANTHROPIC_API_KEY".into(), key);
             request.env.insert("ANTHROPIC_BASE_URL".into(), str_field(&slot.credentials, "baseUrl").unwrap_or_else(|| "https://api.anthropic.com".into()));
         }
-        if harness == HarnessId::DeepSeek
-            && !request.env.contains_key("DEEPSEEK_API_KEY")
-            && let Some(slot) = self.0.deepseek_active()
-            && let Some(key) = str_field(&slot.credentials, "key")
-        {
-            request.env.insert("DEEPSEEK_API_KEY".into(), key);
-        }
         MuseRunEnvironment(self.0.clone()).prepare(harness, chat_id, request).await
     }
 
@@ -236,9 +229,6 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
             }
         }
         if harness == HarnessId::ClaudeCode && let Some(slot) = self.0.claude_key() {
-            return Some(slot.id);
-        }
-        if harness == HarnessId::DeepSeek && let Some(slot) = self.0.deepseek_active() {
             return Some(slot.id);
         }
         MuseRunEnvironment(self.0.clone()).credential(harness, chat_id).await

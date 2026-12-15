@@ -37,7 +37,6 @@ Typing an unselected inline `/word` does not execute a local action.
 | Claude Code | Project-scoped commands from its initialize catalog |
 | OpenCode | Project-scoped server command catalog |
 | Pi | Native `get_commands`, including extension commands and `skill:*` invocations |
-| DeepSeek Harness | Native `/goal` and `/compact` routed through the DSH SDK |
 | Oh My Pi | Native `get_available_commands` and `available_commands_update`, including extension commands and `skill:*` invocations |
 | Devin, Grok, Hermes, Antigravity | Advertised ACP commands, including session command updates |
 | Cursor | Workspace actions; its SDK adapter has no native command catalog |

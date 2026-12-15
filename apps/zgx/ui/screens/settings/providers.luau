@@ -295,54 +295,6 @@ local function resets_dialog(): Node
 	}
 end
 
--- Existing credentials stay in DSH. Never let a remote device or cloud card
--- switch this computer into shared-home mode.
-local function deepseek_profile(): Node
-	return ui.component(function(): Node
-		local enabled = ui.use_state(false)
-		local busy = ui.use_state(true)
-		local unavailable = ui.use_state(false)
-		local function loaded(v: any)
-			enabled:set(v.enabled == true)
-			busy:set(false)
-		end
-		host.call("settings.engine", { method = "GetDeepseekProfile", params = {} }):after(loaded, function()
-			unavailable:set(true)
-		end)
-		return ui.div {
-			w_full = true,
-			id = "deepseek-local-profile",
-			disabled = function()
-				return busy:get()
-			end,
-			ds.Settings.Row {
-				label = ui.t("settings.providers.deepseek_profile.label"),
-				description = function(): string
-					if unavailable:get() then
-						return ui.t("settings.providers.deepseek_profile.unavailable"):get()
-					end
-					return ui.t("settings.providers.deepseek_profile.description"):get()
-				end,
-				control = ds.Switch {
-					value = enabled,
-					label = ui.t("settings.providers.deepseek_profile.label"),
-					on_change = function(on: boolean)
-						if busy:peek() or now().target ~= nil then
-							return
-						end
-						busy:set(true)
-						host.call("settings.engine", { method = "SetDeepseekProfile", params = { enabled = on } }):after(loaded, function()
-							enabled:set(not on)
-							busy:set(false)
-							toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
-						end)
-					end,
-				},
-			},
-		}
-	end)()
-end
-
 local function card(row: State<agents.Agent>): Node
 	local first = row:peek()
 	local id = first.id
@@ -362,11 +314,6 @@ local function card(row: State<agents.Agent>): Node
 		end
 	end)
 	return ds.ProviderCard.Card {
-		local_settings = if id == "deepseek" and not from_registry
-			then ui.show(function(): boolean
-				return now().target == nil
-			end, deepseek_profile())
-			else nil,
 		provider = { id = id, name = first.name, mark = first.mark, icon = (first :: any).icon },
 		version = function()
 			return row:get().version

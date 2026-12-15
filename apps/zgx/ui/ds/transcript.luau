@@ -2519,7 +2519,6 @@ local function Transcript(props: Props): Node
 end
 
 local KNOWN_HARNESSES: { [string]: { label: string, mark: Mark.Name } } = {
-	["deepseek"] = { label = "DeepSeek Harness", mark = "deepseek" },
 	["claude-code"] = { label = "Claude Code", mark = "claude" },
 	["codex"] = { label = "Codex", mark = "openai" },
 	["cursor"] = { label = "Cursor", mark = "cursor" },

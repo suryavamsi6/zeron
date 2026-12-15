@@ -1551,16 +1551,11 @@
     },
     "providers": {
       "title": "Providers",
-      "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi deepseek install enable disable accounts sign in login",
+      "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
       "agents": {
         "label": "Your agents",
         "terms": "accounts sign in usage plan switch remove"
-      },
-      "deepseek_profile": {
-        "label": "Use local DeepSeek providers",
-        "description": "Use this computer’s DSH sign-ins and trusted provider plugins. Choose a model in a new chat.",
-        "unavailable": "Update the local engine to use this setting."
       },
       "native_subagents": {
         "label": "Native subagents",
@@ -3184,15 +3179,6 @@
     },
     "chat_links": {
       "untitled": "Untitled chat"
-    },
-    "deepseek_goals": {
-      "label": "DeepSeek goals",
-      "status": "Show goal status",
-      "create": "Start a goal…",
-      "edit": "Edit objective…",
-      "pause": "Pause goal",
-      "resume": "Resume goal",
-      "clear": "Clear goal"
     },
     "invocations": {
       "couldnt_list": "Commands couldn't be listed"

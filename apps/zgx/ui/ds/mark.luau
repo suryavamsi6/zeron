@@ -1,6 +1,5 @@
 export type Name =
 	"claude"
-	| "deepseek"
 	| "openai"
 	| "cursor"
 	| "grok"
@@ -23,7 +22,6 @@ export type Name =
 
 local FILES: { [Name]: string } = {
 	claude = "claude-mark",
-	deepseek = "provider-deepseek",
 	openai = "openai-mark",
 	cursor = "cursor-mark",
 	grok = "grok-mark",
@@ -46,7 +44,6 @@ local FILES: { [Name]: string } = {
 }
 
 local MONO: { [Name]: boolean } = {
-	deepseek = true,
 	openai = true,
 	grok = true,
 	cursor = true,

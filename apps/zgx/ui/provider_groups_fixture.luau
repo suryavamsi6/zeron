@@ -45,7 +45,6 @@ end
 
 type Provider = { id: string, name: string, login: string?, key: string?, hint: string? }
 local PROVIDERS: { [string]: { Provider } } = {
-	deepseek = { { id = "deepseek", name = "DeepSeek", key = "DeepSeek" } },
 	pi = {
 		{ id = "openai-codex", name = "ChatGPT", login = "ChatGPT" },
 		{ id = "anthropic", name = "Anthropic", login = "Claude", key = "Anthropic" },
@@ -73,7 +72,6 @@ local PROVIDERS: { [string]: { Provider } } = {
 local VENDOR_NAME = { anthropic = "Anthropic", openai = "OpenAI", ["openai-api"] = "OpenAI", openrouter = "OpenRouter", google = "Google Gemini", gemini = "Google Gemini", xai = "xAI", deepseek = "DeepSeek" }
 
 local model: { any } = {
-	agent("deepseek", "DeepSeek Harness", "deepseek", {}),
 	agent("claude-code", "Claude Code", "claude", {
 		account("cl1", "bo@example.com", "Max", nil, true),
 	}),

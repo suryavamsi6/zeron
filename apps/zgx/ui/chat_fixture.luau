@@ -1236,15 +1236,6 @@ ui.command {
 	end,
 }
 ui.command {
-	id = "deepseek_model_less",
-	title = "A DeepSeek session with no model",
-	run = function()
-		META.s3 = { title = "DeepSeek chat", project = "atlas", agent = "deepseek", harness = "deepseek", access = "supervised", plan = false }
-		TRANSCRIPTS.s3 = { { id = "z1", role = "user", text = "Hi" } }
-		seed()
-	end,
-}
-ui.command {
 	id = "codex_model_less",
 	title = "A Codex session with no model",
 	run = function()

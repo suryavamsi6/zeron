@@ -169,7 +169,7 @@ fn looks_like_a_key(text: &str) -> bool {
 
 pub(super) fn key_entry_secret(harness: HarnessId, entry: &serde_json::Value) -> Option<String> {
     let kind = match harness {
-        HarnessId::Pi | HarnessId::ClaudeCode | HarnessId::DeepSeek => "api_key",
+        HarnessId::Pi | HarnessId::ClaudeCode => "api_key",
         HarnessId::Opencode => "api",
         _ => return None,
     };
@@ -232,23 +232,6 @@ fn without(text: &str, key: &str) -> String {
 }
 
 impl AgentAccounts {
-    fn deepseek_active_file(&self) -> Result<PathBuf, EngineError> {
-        Ok(self.inner.config.private_root()?.join("deepseek-active"))
-    }
-
-    pub(super) fn deepseek_active(&self) -> Option<Slot> {
-        let id = std::fs::read_to_string(self.deepseek_active_file().ok()?).ok()?;
-        self.read_slot(HarnessId::DeepSeek, id.trim())
-    }
-
-    pub(super) fn set_deepseek_active(&self, id: Option<&str>) -> Result<(), EngineError> {
-        let file = self.deepseek_active_file()?;
-        match id {
-            Some(id) => write_file_atomic(&file, id.as_bytes(), true),
-            None => remove_if_exists(&file),
-        }
-    }
-
     pub async fn add_api_key(
         &self,
         harness: HarnessId,
@@ -326,19 +309,6 @@ impl AgentAccounts {
         match harness {
             HarnessId::Hermes => {
                 self.add_hermes_key(provider, key, name.as_deref()).await?;
-                let _ops = self.inner.ops.lock().await;
-                self.list_locked(false).await
-            }
-            HarnessId::DeepSeek => {
-                let entry = key_entry(harness, key);
-                let mut detected = key_detected(harness, provider, &entry)
-                    .ok_or_else(|| EngineError::Other("That key couldn't be stored.".into()))?;
-                name_key_profile(&mut detected.profile, "DeepSeek", Some(key), name.as_deref());
-                self.save_new_login(harness, &detected).await?;
-                let id = slot_id_for(harness, &detected.account_key);
-                if self.deepseek_active().is_none() {
-                    self.set_deepseek_active(Some(&id))?;
-                }
                 let _ops = self.inner.ops.lock().await;
                 self.list_locked(false).await
             }

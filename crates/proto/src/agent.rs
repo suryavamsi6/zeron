@@ -81,7 +81,6 @@ fn intern(slug: &str) -> &'static str {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HarnessId {
-    DeepSeek,
     ClaudeCode,
     Codex,
     Cursor,
@@ -112,7 +111,6 @@ impl<'de> Deserialize<'de> for HarnessId {
             serde::de::Error::unknown_variant(
                 &slug,
                 &[
-                    "deepseek",
                     "claude-code",
                     "codex",
                     "cursor",
@@ -134,8 +132,7 @@ impl<'de> Deserialize<'de> for HarnessId {
 }
 
 impl HarnessId {
-    pub const ALL: [HarnessId; 14] = [
-        HarnessId::DeepSeek,
+    pub const ALL: [HarnessId; 13] = [
         HarnessId::ClaudeCode,
         HarnessId::Codex,
         HarnessId::Cursor,
@@ -153,7 +150,6 @@ impl HarnessId {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            HarnessId::DeepSeek => "deepseek",
             HarnessId::ClaudeCode => "claude-code",
             HarnessId::Codex => "codex",
             HarnessId::Cursor => "cursor",

@@ -15,8 +15,6 @@ const ENGINE_METHODS: &[&str] = &[
     "SetWorktreeSettings",
     "GetTitleSettings",
     "SetTitleSettings",
-    "GetDeepseekProfile",
-    "SetDeepseekProfile",
     "GetNativeSubagents",
     "SetNativeSubagents",
     "GetCodeMode",
@@ -249,11 +247,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
-        let preview = crate::plugins::preview::current().is_some();
         async move {
-            if preview && method == "SetDeepseekProfile" {
-                return Err("refused".into());
-            }
             if !ENGINE_METHODS.contains(&method.as_str()) {
                 return Err("refused".into());
             }
@@ -261,12 +255,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             engine::get()
                 .call(&method, params)
                 .await
-                .map(|answer| {
-                    if method == "SetDeepseekProfile" {
-                        crate::chat::accounts_changed("", "deepseek");
-                    }
-                    json_value(&answer)
-                })
+                .map(|answer| json_value(&answer))
                 .map_err(|error| {
                     if error.to_ascii_lowercase().contains("unknown method") {
                         "outdated".into()

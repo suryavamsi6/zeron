@@ -3480,24 +3480,6 @@ impl RpcService for EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.title_settings())
             }
-            methods::GET_DEEPSEEK_PROFILE | methods::SET_DEEPSEEK_PROFILE => {
-                if !zeron_rpc::caller().is_local() || params.get("targetDeviceId").is_some() {
-                    return Err(RpcError::Failed("Only this device can change its DeepSeek profile.".into()));
-                }
-                if method == methods::SET_DEEPSEEK_PROFILE {
-                    #[derive(serde::Deserialize)]
-                    #[serde(deny_unknown_fields)]
-                    struct Params {
-                        enabled: bool,
-                    }
-                    let p: Params = parse_params(params)?;
-                    zeron_harness::deepseek::set_shared_enabled(p.enabled)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                }
-                RpcReply::value(&serde_json::json!({
-                    "enabled": zeron_harness::deepseek::shared_enabled()
-                }))
-            }
             methods::GET_NATIVE_SUBAGENTS => {
                 RpcReply::value(&self.registry.native_subagent_settings())
             }

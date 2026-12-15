@@ -489,7 +489,6 @@ pub mod claude;
 pub mod codex;
 pub mod agent_ports;
 pub mod cursor;
-pub mod deepseek;
 pub(crate) mod executable;
 pub fn binary_version(path: &std::path::Path) -> Option<String> {
     executable::binary_version(path).map(|v| v.to_string())
@@ -833,7 +832,6 @@ pub use acp::AcpHarness;
 pub use claude::ClaudeHarness;
 pub use codex::CodexHarness;
 pub use cursor::CursorHarness;
-pub use deepseek::DeepSeekHarness;
 pub use opencode::OpencodeHarness;
 pub use muse::MuseHarness;
 pub use omp::OmpHarness;
@@ -1090,7 +1088,7 @@ pub(crate) fn with_system_instructions(
 pub fn supports_titles(id: HarnessId) -> bool {
     matches!(
         id,
-        HarnessId::Codex | HarnessId::ClaudeCode | HarnessId::DeepSeek | HarnessId::Mock
+        HarnessId::Codex | HarnessId::ClaudeCode | HarnessId::Mock
     )
 }
 
