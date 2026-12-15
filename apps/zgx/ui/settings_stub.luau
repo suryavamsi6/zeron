@@ -97,6 +97,7 @@ local engine: { [string]: any } = {
 		effectiveDirectory = "~/.zeron/worktrees",
 	},
 	GetTitleSettings = {},
+	GetDeepseekProfile = { enabled = false },
 	GetNativeSubagents = { switchable = { "claude-code" }, off = {} },
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
 	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
@@ -275,7 +276,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			if m == "SetZeronMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
 				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
 			end
-			if m == "SetCommitCredit" then
+			if m == "SetCommitCredit" or m == "SetDeepseekProfile" then
 				engine[get] = { enabled = arg.params.enabled, cloud = false }
 			elseif m == "SetWorktreeSettings" then
 				local w = table.clone(engine[get])

@@ -140,6 +140,7 @@ local KEY_PROVIDERS: { [string]: { mark: string, shape: string } } = {
 }
 
 export type CardProps = {
+	local_settings: Node?,
 	provider: Provider,
 	version: (() -> string?)?,
 	latest: (() -> string?)?,
@@ -1343,16 +1344,17 @@ function M.Card(c: CardProps): Node
 			},
 		})
 		else nil
+	local extra = if c.local_settings then ui.column { w_full = true, rule(), c.local_settings } else nil
 	if c.groups then
 		return Settings.Group {
-			ui.column { w_full = true, head, note, grouped(c, kind) },
+			ui.column { w_full = true, head, note, extra, grouped(c, kind) },
 		}
 	end
 	local function adds(): boolean
 		return c.can_add == nil or c.can_add()
 	end
 	return Settings.Group {
-		ui.column { w_full = true, head, note, list },
+		ui.column { w_full = true, head, note, extra, list },
 		ui.show(adds, ui.presence(kind, foot, { w_full = true })),
 	}
 end

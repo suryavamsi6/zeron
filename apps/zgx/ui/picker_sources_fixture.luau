@@ -27,6 +27,7 @@ local MODELS: { ModelPicker.Model } = {
 local HARNESSES: { ModelPicker.Harness } = {
 	{ id = "pi", label = "Pi", mark = "pi" },
 	{ id = "claude", label = "Claude", mark = "claude" },
+	{ id = "deepseek", label = "DeepSeek Harness", mark = "deepseek" },
 }
 
 return ui.column {

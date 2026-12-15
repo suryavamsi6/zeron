@@ -1557,6 +1557,11 @@
         "label": "Your agents",
         "terms": "accounts sign in usage plan switch remove"
       },
+      "deepseek_profile": {
+        "label": "Use local DeepSeek providers",
+        "description": "Use this computer’s DSH sign-ins and trusted provider plugins. Choose a model in a new chat.",
+        "unavailable": "Update the local engine to use this setting."
+      },
       "native_subagents": {
         "label": "Native subagents",
         "terms": "subagent delegate side chats tasks spawn",

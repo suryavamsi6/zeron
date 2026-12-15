@@ -45,7 +45,8 @@ async function runtime(t, options = {}) {
   // the fake peer to fail `/plan` leaves a file where that peer can read it.
   if (options.failPlan) await writeFile(join(home, 'plan-fails'), '');
   if (options.failPlanOff) await writeFile(join(home, 'plan-off-fails'), '');
-  const child = spawn(process.execPath, [shim, sdkRoot, ...(options.realRuntime ? [] : [fixture])], {
+  const args = options.catalogOnly ? ['--input-type=module', '-e', await readFile(shim, 'utf8'), sdkRoot] : [shim, sdkRoot, ...(options.realRuntime ? [] : [fixture])];
+  const child = spawn(process.execPath, args, {
     cwd,
     env: { PATH: process.env.PATH, HOME: home, SystemRoot: process.env.SystemRoot,
       DEEPSEEK_API_KEY: 'synthetic-not-live', DEEPSEEK_BASE_URL: options.baseURL ?? 'http://127.0.0.1:9/anthropic' },
@@ -91,9 +92,11 @@ async function runtime(t, options = {}) {
     if (!options.home) await rm(home, { recursive: true, force: true });
   });
   send({ type: 'start', dshHome: home, cwd, model: options.model ?? 'deepseek-flash', access: 'supervised', sandbox: 'workspace-write', sessionId: options.sessionId ?? 'session-1', resume: options.resume ?? false, policySource, environmentSource,
+    ...(options.localProfile ? { localProfile: true, sharedHome: true, provider: options.provider, catalogOnly: options.catalogOnly, carrierSource: await readFile(resolve(here, '../src/deepseek/carrier.mjs'), 'utf8') } : {}),
     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
     ...(options.plan === true ? { plan: true } : {}),
     ...(options.title ? { title: true, systemPrompt: options.systemPrompt, maxTokens: options.maxTokens } : {}) });
+  if (options.catalogOnly) child.stdin.end();
   return { home, send, next, frames, seen, exited };
 }
 
@@ -631,4 +634,56 @@ test('a Captain Drive tool follows the access policy', () => {
   assert.equal(requiresApproval('full-access', 'captain_drive_write'), false);
   // Only the named pair joins the sets: an unlisted tool still asks.
   assert.equal(requiresApproval('supervised', 'captain_drive_delete'), true);
+});
+
+test('local Desktop adapter discovery and SDK turns share a route without exporting secrets', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'zeron-profile-test-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const profile = join(home, 'profiles', 'desktop');
+  await mkdir(profile, { recursive: true });
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const { model } = JSON.parse(text);
+    requests.push([req.headers.authorization, model]);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const [delta, finish_reason] of [[{ role: 'assistant', content: 'LOCAL_OK' }, null], [{}, 'stop']]) {
+      const frame = { id: 'chatcmpl-demo', model, object: 'chat.completion.chunk', created: 1, choices: [{ index: 0, delta, finish_reason }] };
+      res.write(`data: ${JSON.stringify(frame)}\n\n`);
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  await writeFile(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  DSH_MODEL_API_KEY: synthetic-local\n', { mode: 0o600 });
+  await writeFile(join(profile, 'cordis.patch.yml'), `- id: llm-pi-ai
+  config:
+    providers:
+      dsh-model-codex:
+        displayName: Codex
+        api: openai-completions
+        baseURL: http://127.0.0.1:${server.address().port}/v1
+        apiKeyEnv: DSH_MODEL_API_KEY
+        models:
+          - id: demo
+`);
+  const options = { home, realRuntime: true, localProfile: true };
+  const probe = await runtime(t, { ...options, catalogOnly: true });
+  const { rows } = await probe.next('catalog');
+  assert.equal((await probe.exited).code, 0);
+  assert.ok(rows.some(r => r.provider === 'dsh-model-codex' && r.model === 'demo'));
+  assert.doesNotMatch(JSON.stringify(rows), /synthetic|DSH_MODEL_API_KEY|127\.0\.0\.1/);
+  const peer = await runtime(t, { ...options, provider: 'dsh-model-codex', model: 'demo' });
+  await peer.next('ready');
+  peer.send({ type: 'prompt', prompt: 'Return the mock marker' });
+  assert.equal((await peer.next('done')).finalResponse, 'LOCAL_OK');
+  peer.send({ type: 'stop' });
+  await peer.next('stopped');
+  await peer.exited;
+  const stale = await runtime(t, { ...options, provider: 'dsh-model-codex', model: 'removed' });
+  assert.match((await stale.next('error')).message, /unavailable|no configured model/);
+  await stale.exited;
+  assert.deepEqual(requests, [['Bearer synthetic-local', 'demo']]);
 });

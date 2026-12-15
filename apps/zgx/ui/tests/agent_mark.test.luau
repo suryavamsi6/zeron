@@ -3,7 +3,7 @@ local Look = require("@ds/agent_look")
 local ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M0 0h16v16H0z"/></svg>'
 
 test("Agent mark: a built-in agent draws its bundled brand mark", function()
-	for _, name in { "claude", "openai", "cursor", "antigravity" } do
+	for _, name in { "claude", "openai", "deepseek", "cursor", "antigravity" } do
 		local look = Look.look { mark = name }
 		expect(look.kind).to_be("builtin")
 		expect(look.mark).to_be(name)
@@ -43,4 +43,5 @@ test("Agent mark: the board draws in light and dark without a fault", function()
 	app:frames(20)
 	expect(app:error()).to_be_nil()
 	expect(app:has(`#agent-marks >> "Factory Droid"`)).to_be(true)
+	expect(app:has(`#agent-marks >> "DeepSeek Harness"`)).to_be(true)
 end)
