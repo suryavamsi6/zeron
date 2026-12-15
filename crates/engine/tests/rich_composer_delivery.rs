@@ -21,7 +21,8 @@ use zeron_proto::{
 use zeron_rpc::RpcService;
 
 const CHAT: &str = "rich-delivery";
-const HARNESSES: [HarnessId; 10] = [
+const HARNESSES: [HarnessId; 11] = [
+    HarnessId::DeepSeek,
     HarnessId::ClaudeCode,
     HarnessId::Codex,
     HarnessId::Cursor,

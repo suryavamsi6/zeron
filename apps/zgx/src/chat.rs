@@ -704,6 +704,7 @@ impl PendingSwitch {
 
 pub(crate) fn known_harness_name(id: &str) -> &str {
     match id {
+        "deepseek" => "DeepSeek Harness",
         "claude-code" => "Claude Code",
         "codex" => "Codex",
         "cursor" => "Cursor",

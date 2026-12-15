@@ -386,6 +386,12 @@ impl Drop for CodexStageCleanup {
 
 fn provider(id: HarnessId) -> ProviderSpec {
     match id {
+        HarnessId::DeepSeek => ProviderSpec {
+            version_args: &[],
+            latest: LatestSource::Manual,
+            update_args: None,
+            manual_command: "DeepSeek Harness updates with Zeron",
+        },
         HarnessId::ClaudeCode => ProviderSpec {
             version_args: &["--version"],
             latest: LatestSource::Claude,
@@ -3088,6 +3094,11 @@ fn parse_hermes_update_check(output: &str) -> Result<UpdateCheck, String> {
 }
 
 async fn installed_version_of(harness: HarnessId, executable: &Path, args: &[&str]) -> Result<String, String> {
+    if harness == HarnessId::DeepSeek {
+        // The SDK has no standalone CLI to probe; installation is accepted only
+        // when every pinned package at exactly this version is present.
+        return Ok(zeron_harness::deepseek::SDK_VERSION.into());
+    }
     if let Some(agent) = harness.registry() {
         return zeron_harness::acp_registry::record(agent)
             .map(|record| record.version)

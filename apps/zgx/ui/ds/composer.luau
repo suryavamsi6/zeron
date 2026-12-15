@@ -167,6 +167,7 @@ export type Props = {
 	dictation: any?,
 	disabled: (boolean | () -> boolean)?,
 	mentions: any?,
+	draft_tool: ((available: () -> boolean, stage: (string) -> ()) -> Node)?,
 	narrow: (() -> boolean)?,
 	focus: State<number>?,
 	toolbar_id: string?,
@@ -1336,6 +1337,25 @@ return ui.component(function(props: Props): Node
 			placement = { side = "bottom", align = "start", offset = 6 },
 		}
 	end
+	-- Keep command drafts on the ordinary send path. A turn-boundary queue is
+	-- not a live interrupt: leave Stop available during a run instead.
+	local function can_stage(): boolean
+		return not disabled() and not asking() and not dictating() and not has_cargo()
+			and not (running and running:get()) and Draft.size(value) == 0
+	end
+	local function stage(command: string)
+		if not can_stage() then
+			return
+		end
+		if props.atoms then
+			ComposerAtoms.apply(value, props.atoms, command, {}, field:peek(), #command)
+		else
+			value:set(command)
+		end
+		if props.focus then
+			props.focus:add(1)
+		end
+	end
 	local mic = ui.show(dictating, Button {
 		tone = "accent",
 		shape = "pill",
@@ -2009,6 +2029,7 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",
+				if props.draft_tool then props.draft_tool(can_stage, stage) else nil,
 				if spoken then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
 				ui.show(function()

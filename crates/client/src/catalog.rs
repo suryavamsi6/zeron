@@ -153,6 +153,7 @@ pub fn fallback_harnesses() -> Vec<HarnessInfo> {
 
 pub fn harness_label(id: &str) -> String {
     match id {
+        "deepseek" => "DeepSeek Harness",
         "claude-code" => "Claude Code",
         "codex" => "Codex",
         "devin" => "Devin",
@@ -180,6 +181,22 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
         )]
     };
     match harness {
+        "deepseek" => vec![
+            model(
+                "deepseek-flash",
+                "DeepSeek V4.1 Flash",
+                "DeepSeek's default multimodal coding model",
+                &["minimal", "low", "high", "max"],
+                vec![option("webSearch", "Web search", &[("on", "On"), ("off", "Off")], "on")],
+            ),
+            model(
+                "deepseek-v4-pro",
+                "DeepSeek V4 Pro",
+                "DeepSeek's larger coding model",
+                &["minimal", "low", "high", "max"],
+                vec![option("webSearch", "Web search", &[("on", "On"), ("off", "Off")], "on")],
+            ),
+        ],
         "grok" => vec![model(
             "grok-4.5",
             "Grok 4.5",

@@ -1551,7 +1551,7 @@
     },
     "providers": {
       "title": "提供方",
-      "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
+      "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi deepseek install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
       "agents": {
         "label": "你的智能体",
@@ -3179,6 +3179,15 @@
     },
     "chat_links": {
       "untitled": "未命名对话"
+    },
+    "deepseek_goals": {
+      "label": "DeepSeek 目标",
+      "status": "查看目标状态",
+      "create": "开始新目标…",
+      "edit": "编辑目标…",
+      "pause": "暂停目标",
+      "resume": "继续目标",
+      "clear": "清除目标"
     },
     "invocations": {
       "couldnt_list": "无法列出命令"

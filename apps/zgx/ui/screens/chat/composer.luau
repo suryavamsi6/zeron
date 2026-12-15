@@ -1344,6 +1344,7 @@ local function Composer(): Node
 				return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline")
 			end,
 			focus = shared.focus,
+			draft_tool = completions.draft_tool(editing),
 			mentions = completions.lists,
 			on_mention = completions.on_mention,
 			mention_enabled = completions.enabled,

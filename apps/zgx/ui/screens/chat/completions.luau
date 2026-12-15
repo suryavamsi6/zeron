@@ -12,6 +12,7 @@ local prefs = require("@app/screens/settings/prefs")
 local Invocations = require("@app/screens/chat/invocations")
 local store = require("@app/screens/chat/store")
 local ZeronCommands = require("@app/screens/chat/zeron_commands")
+local DeepSeekGoals = require("@app/screens/chat/deepseek_goals")
 
 local M = {}
 
@@ -254,6 +255,13 @@ function M.bind(b: Bind): { [string]: any }
 	end
 	return {
 		lists = lists,
+		draft_tool = function(editing: any)
+			return function(available: () -> boolean, stage: (string) -> ()): Node
+				return DeepSeekGoals.menu(function(): boolean
+					return b.agent() == "deepseek" and editing:get() == nil and available()
+				end, stage)
+			end
+		end,
 		sections = { ["@"] = sections },
 		on_mention = function(item: any, trigger: string, token: string)
 			if item.zeron then

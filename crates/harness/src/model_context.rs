@@ -183,6 +183,7 @@ fn context_with(
     }
     field(&mut hash, salt);
     let prefixes: &[&str] = match id {
+        HarnessId::DeepSeek => &["DEEPSEEK_"],
         HarnessId::Codex => &["CODEX_", "OPENAI_"],
         HarnessId::ClaudeCode => &["CLAUDE_", "ANTHROPIC_", "AWS_"],
         HarnessId::Opencode => &["OPENCODE_", "OPENAI_", "ANTHROPIC_", "GOOGLE_"],
