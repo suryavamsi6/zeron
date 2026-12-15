@@ -89,6 +89,13 @@ through `/compact`.
 
 These are managed SDK features, not a copy of the official web UI.
 
+## Web search
+
+Use the globe beside the send controls in a DeepSeek chat. Hover to see
+whether search is on or off; click to change it for subsequent messages in
+that chat. Search is on by default. Turning it off does not disable fetching
+a link. The model picker still holds the model and output limit.
+
 ## Native slash commands
 
 Type `/` in the composer to discover commands registered by the pinned SDK

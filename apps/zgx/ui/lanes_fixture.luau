@@ -164,6 +164,9 @@ stub_store.send = function(req: any): any
 	note(`send:{req.session}:{req.text}{if req.fresh then ":fresh" else ""}`)
 	note(`pick:{req.session}:{req.model or ""}:{req.harness or ""}:{req.effort or ""}:{req.access or ""}{if req.worktree then ":worktree" else ""}`)
 	note(`mode:{req.session}:{if req.fast then "fast" else ""}:{if req.plan then "plan" else ""}`)
+	if req.options and req.options.webSearch then
+		note(`search:{req.session}:{req.options.webSearch}|{req.options.maxTokens or "-"}`)
+	end
 	for _, a in req.attachments or {} do
 		note(`attach:{req.session}:{a.kind}:{a.name}{if a.on_host then "@" else ""}`)
 	end
@@ -208,6 +211,9 @@ local function side_says(fields: { [string]: any })
 	end
 	session:set(now)
 end
+ui.command { id = "side_deepseek_search", title = "DeepSeek side chat saved with search Off", run = function()
+	side_says({ harness = "deepseek", model = "deepseek/deepseek-flash", options = { webSearch = "off", maxTokens = "4096" } })
+end }
 ui.command { id = "side_running", title = "The side chat runs", run = function()
 	side_says({ running = true })
 end }

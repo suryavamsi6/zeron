@@ -640,6 +640,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end,
 		plan = plan,
 		model = model,
+		session_harness = function(): string?
+			local harness = as_made()
+			return harness
+		end,
 		effort = effort,
 		fast = fast,
 		options = options,

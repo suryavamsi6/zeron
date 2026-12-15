@@ -584,6 +584,9 @@
       "position": "第 {i} 张，共 {n} 张"
     },
     "composer": {
+      "web_search_on": "网页搜索：开启",
+      "web_search_off": "网页搜索：关闭",
+      "web_search_help": "适用于此聊天的后续消息，不影响打开链接。",
       "access": {
         "label": "访问权限",
         "supervised": "需批准",

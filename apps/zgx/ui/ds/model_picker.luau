@@ -74,7 +74,8 @@ local function ordered(m: Model): { Option }
 		end
 	end
 	for _, o in m.options or {} do
-		if o.id ~= LEAD then
+		-- DeepSeek web search applies to the chat, not to the selected model.
+		if o.id ~= LEAD and not (m.harness == "deepseek" and o.id == "webSearch") then
 			table.insert(out, o)
 		end
 	end
