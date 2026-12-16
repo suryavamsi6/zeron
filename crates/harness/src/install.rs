@@ -40,7 +40,6 @@ enum Method {
     Npm(&'static str, bool),
     PowerShell(&'static str),
     Brew,
-    DeepSeekSdk,
 }
 
 fn methods(id: HarnessId, platform: Platform) -> Vec<Method> {
@@ -48,7 +47,6 @@ fn methods(id: HarnessId, platform: Platform) -> Vec<Method> {
     use Method::*;
     let windows = platform == Platform::Windows;
     match id {
-        DeepSeek => vec![DeepSeekSdk],
         Mock | Registry(_) | Unrecognized(_) => vec![],
         Fx if windows => vec![],
         Fx => vec![Shell("curl -fsSL https://fx.sh/setup.sh | bash", "bash")],
@@ -130,107 +128,10 @@ fn available(
         Method::Npm(..) => has("npm") && (platform == Platform::Windows || has("sh")),
         Method::PowerShell(_) => has("powershell"),
         Method::Brew => has("brew") && has("sh"),
-        Method::DeepSeekSdk => has("node"),
     }
-}
-
-fn npm_cli_for(node: &std::path::Path) -> Option<PathBuf> {
-    let dir = node.parent()?;
-    let unix = dir
-        .parent()
-        .map(|prefix| prefix.join("lib/node_modules/npm/bin/npm-cli.js"))
-        .unwrap_or_else(|| dir.join("../lib/node_modules/npm/bin/npm-cli.js"));
-    let candidates = [unix, dir.join("node_modules/npm/bin/npm-cli.js")];
-    candidates.into_iter().find(|candidate| candidate.is_file())
-}
-
-fn deepseek_prerequisites() -> Option<(PathBuf, PathBuf)> {
-    let node = crate::deepseek::node()?;
-    let version = crate::adapter_install::node_version(&node)?;
-    if version < (24, 9, 0) {
-        return None;
-    }
-    Some((node.clone(), npm_cli_for(&node)?))
-}
-
-fn deepseek_sdk_root() -> PathBuf {
-    crate::DeepSeekHarness::new().sdk_root().to_path_buf()
-}
-
-fn prepare_deepseek_sdk_root() -> Result<PathBuf, HarnessError> {
-    let root = deepseek_sdk_root();
-    std::fs::create_dir_all(&root).map_err(|e| {
-        HarnessError::Install(format!("cannot create {}: {e}", root.display()))
-    })?;
-    let managed = root.join(".zeron-managed");
-    if !managed.is_file()
-        && ["package.json", "package-lock.json", "node_modules"]
-            .into_iter()
-            .any(|name| root.join(name).exists())
-    {
-        return Err(HarnessError::Install(format!(
-            "{} is not a Zeron-managed DeepSeek SDK directory; remove it or choose an empty ZERON_DEEPSEEK_SDK_DIR",
-            root.display()
-        )));
-    }
-    std::fs::write(&managed, b"").map_err(|e| {
-        HarnessError::Install(format!("cannot mark {} as Zeron-managed: {e}", root.display()))
-    })?;
-    for (name, contents) in [
-        ("package.json", crate::deepseek::PACKAGE_JSON),
-        ("package-lock.json", crate::deepseek::PACKAGE_LOCK_JSON),
-    ] {
-        std::fs::write(root.join(name), contents).map_err(|e| {
-            HarnessError::Install(format!("cannot write {name} in {}: {e}", root.display()))
-        })?;
-    }
-    Ok(root)
-}
-
-#[cfg(unix)]
-fn restore_deepseek_executable_bits() -> Result<(), HarnessError> {
-    use std::os::unix::fs::PermissionsExt;
-    let root = deepseek_sdk_root().join("node_modules/node-pty");
-    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => "linux-x64".to_string(),
-        ("linux", "aarch64") => "linux-arm64".to_string(),
-        ("macos", "x86_64") => "darwin-x64".to_string(),
-        ("macos", "aarch64") => "darwin-arm64".to_string(),
-        (os, arch) => format!("{os}-{arch}"),
-    };
-    for helper in [
-        root.join("prebuilds").join(&platform).join("spawn-helper"),
-        root.join("build/Release/spawn-helper"),
-    ] {
-        match std::fs::metadata(&helper) {
-            Ok(_) => std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| {
-                    HarnessError::Install(format!(
-                        "cannot restore the DeepSeek terminal helper at {}: {e}",
-                        helper.display()
-                    ))
-                })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(HarnessError::Install(format!(
-                    "cannot inspect the DeepSeek terminal helper at {}: {error}",
-                    helper.display()
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn restore_deepseek_executable_bits() -> Result<(), HarnessError> {
-    Ok(())
 }
 
 fn selected(id: HarnessId) -> Option<Method> {
-    if id == HarnessId::DeepSeek {
-        return deepseek_prerequisites().map(|_| Method::DeepSeekSdk);
-    }
     let platform = Platform::current();
     methods(id, platform).into_iter().find(|method| {
         available(
@@ -246,34 +147,9 @@ pub fn can_install(id: HarnessId) -> bool {
     selected(id).is_some()
 }
 
-/// Install the SDK in the background when use finds it missing. One install
-/// runs at a time; catalog probes never call this.
-pub fn auto_install_deepseek() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static RUNNING: AtomicBool = AtomicBool::new(false);
-    if installed(HarnessId::DeepSeek)
-        || !can_install(HarnessId::DeepSeek)
-        || RUNNING.swap(true, Ordering::SeqCst)
-    {
-        return;
-    }
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        RUNNING.store(false, Ordering::SeqCst);
-        return;
-    };
-    handle.spawn(async move {
-        let result = install_harness(HarnessId::DeepSeek, CancellationToken::new()).await;
-        if let Err(error) = result {
-            eprintln!("zeron: deepseek auto-install failed: {error}");
-        }
-        RUNNING.store(false, Ordering::SeqCst);
-    });
-}
-
 pub fn manual_command(id: HarnessId) -> Option<&'static str> {
     use HarnessId::*;
     Some(match id {
-        DeepSeek => "npm install --prefix \"$ZERON_DEEPSEEK_SDK_DIR\" --save-exact --ignore-scripts @deepseek-ai/dsh-sdk-client@0.2.2-rc.3 @deepseek-ai/dsh@0.2.2-rc.3",
         ClaudeCode => "curl -fsSL https://claude.ai/install.sh | bash",
         Codex => "npm install -g @openai/codex",
         Cursor => "curl https://cursor.com/install -fsS | bash",
@@ -292,7 +168,6 @@ pub fn manual_command(id: HarnessId) -> Option<&'static str> {
 fn cli_and_dir(id: HarnessId) -> (&'static str, &'static str) {
     use HarnessId::*;
     match id {
-        DeepSeek => ("dsh", "ZERON_DEEPSEEK_SDK_DIR"),
         ClaudeCode => ("claude", "~/.local/bin"),
         Codex => ("codex", "~/.local/bin or the npm global bin"),
         Cursor => ("cursor-agent", "~/.local/bin or ~/.cursor/bin"),
@@ -314,7 +189,6 @@ fn cli_and_dir(id: HarnessId) -> (&'static str, &'static str) {
 pub fn installed(id: HarnessId) -> bool {
     use HarnessId::*;
     match id {
-        DeepSeek => crate::DeepSeekHarness::new().installed(),
         ClaudeCode => crate::ClaudeHarness::new().installed(),
         Codex => crate::CodexHarness::new().installed(),
         Cursor => crate::CursorHarness::new().installed(),
@@ -344,16 +218,6 @@ fn invalidate_versions(id: HarnessId) {
 }
 
 fn post_install(id: HarnessId) -> Result<(), HarnessError> {
-    if id == HarnessId::DeepSeek {
-        restore_deepseek_executable_bits()?;
-        if installed(id) {
-            return Ok(());
-        }
-        return Err(HarnessError::Install(format!(
-            "installer finished but the pinned DeepSeek SDK is incomplete in {}",
-            deepseek_sdk_root().display()
-        )));
-    }
     if installed(id) {
         return Ok(());
     }
@@ -455,18 +319,6 @@ fn command(method: Method) -> Result<Command, HarnessError> {
             }
         ))?,
         Method::Brew => shell_command("brew install --cask devin-cli")?,
-        Method::DeepSeekSdk => {
-            let (node, npm_cli) = deepseek_prerequisites().ok_or_else(missing)?;
-            let sdk_root = deepseek_sdk_root();
-            let mut cmd = Command::new(node);
-            cmd.arg(npm_cli)
-                .arg("ci")
-                .arg("--ignore-scripts")
-                .arg("--no-audit")
-                .arg("--no-fund")
-                .current_dir(sdk_root);
-            cmd
-        }
         Method::Archive => unreachable!("archives have a separate executor"),
     };
     configure(&mut command);
@@ -507,9 +359,6 @@ pub async fn install_harness(id: HarnessId, cancel: CancellationToken) -> Result
             "No supported installer or required tools available on this device".into(),
         )
     })?;
-    if method == Method::DeepSeekSdk {
-        prepare_deepseek_sdk_root()?;
-    }
     let result = if method == Method::Archive {
         tokio::select! {
             biased;
@@ -599,8 +448,7 @@ async fn run(
 mod tests {
     use super::*;
 
-    const IDS: [HarnessId; 13] = [
-        HarnessId::DeepSeek,
+    const IDS: [HarnessId; 12] = [
         HarnessId::ClaudeCode,
         HarnessId::Codex,
         HarnessId::Cursor,

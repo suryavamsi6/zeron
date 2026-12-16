@@ -1106,25 +1106,6 @@ fn full_registry() -> HarnessRegistry {
             icon: None,
             probe_inconclusive: false,
             probe_retry_after_ms: None,
-            id: HarnessId::DeepSeek,
-            name: "DeepSeek Harness".into(),
-            supports_steering: true,
-            steering_mode: SteeringMode::TurnBoundary,
-            reasoning_levels: zeron_harness::deepseek::EFFORTS.to_vec(),
-            installed: true,
-            can_install: true,
-            enabled: None,
-            access_modes: AccessMode::ALL.to_vec(),
-            supports_plan: true,
-        },
-        Box::new(|| zeron_harness::DeepSeekHarness::new().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::DeepSeekHarness::new()) as Arc<dyn Harness>)),
-    );
-    registry.register_lazy(
-        HarnessDescriptor {
-            icon: None,
-            probe_inconclusive: false,
-            probe_retry_after_ms: None,
             id: HarnessId::Omp,
             name: "Oh My Pi".into(),
             supports_steering: true,
@@ -1307,7 +1288,6 @@ mod tests {
                 HarnessId::Hermes,
                 HarnessId::Fx,
                 HarnessId::Pi,
-                HarnessId::DeepSeek,
                 HarnessId::Omp,
                 HarnessId::Opencode,
                 HarnessId::Antigravity,
@@ -1688,11 +1668,17 @@ mod tests {
         test_slot(&registry, HarnessId::ClaudeCode, true);
         test_slot(&registry, HarnessId::Codex, true);
         test_slot(&registry, HarnessId::Opencode, true);
+        test_slot(&registry, HarnessId::Pi, true);
         assert!(registry.native_subagents(HarnessId::ClaudeCode));
+        assert!(registry.native_subagents(HarnessId::Pi));
         assert_eq!(
             registry.native_subagent_settings().switchable,
-            vec![HarnessId::ClaudeCode]
+            vec![HarnessId::ClaudeCode, HarnessId::Pi]
         );
+        registry.set_native_subagents(HarnessId::Pi, false).unwrap();
+        assert!(!registry.native_subagents(HarnessId::Pi));
+        assert!(registry.native_subagents(HarnessId::ClaudeCode));
+        registry.set_native_subagents(HarnessId::Pi, true).unwrap();
         assert!(
             registry
                 .set_native_subagents(HarnessId::Codex, false)

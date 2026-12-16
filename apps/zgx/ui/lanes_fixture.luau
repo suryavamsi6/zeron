@@ -190,6 +190,48 @@ end
 stub_store.interrupt = function(id: string)
 	note(`stop:{id}`)
 end
+ui.command { id = "worker_pi", title = "The parent is a Pi session", run = function()
+	local current = table.clone(store.session:peek() :: any)
+	current.harness = "pi"
+	current.model = "pi/openai-codex/gpt-5.5"
+	current.options = { pi_delegation = "auto", thinking = "on" }
+	store.session:set(current)
+end }
+local worker_available = ui.state("test_worker_available", false)
+local worker_refuse = ui.state("test_worker_refuse", false)
+local worker_wait = ui.state("test_worker_wait", false)
+local ack: (() -> ())? = nil
+stub_store.native_child_control = function(parent: string, child: string, action: string, text: string?): any
+	note(`worker:{parent}:{child}:{action}:{text or ""}`)
+	if worker_wait:peek() then
+		return { after = function(_: any, done: (any) -> ())
+			ack = function() done(true) end
+		end }
+	end
+	return settled(not worker_refuse:peek(), worker_available:peek())
+end
+ui.command { id = "worker_ack", title = "Delayed worker response", run = function()
+	if ack then ack() end
+end }
+local function worker_status(status: string)
+	local now = table.clone(store.messages:peek()) :: any
+	local reply = table.clone(now[2])
+	local tools = table.clone(reply.tools)
+	tools[2] = table.clone(tools[2])
+	tools[2].subagent = { ref = "chat-1--sub--2", title = "read the docs", status = status }
+	reply.tools = tools
+	now[2] = reply
+	store.messages:set(now)
+end
+ui.command { id = "worker_resume", title = "Worker resumes in its own transcript", run = function()
+	worker_status("running")
+end }
+ui.command { id = "worker_interrupted", title = "Worker interrupted", run = function()
+	worker_status("interrupted")
+end }
+ui.command { id = "worker_failed", title = "Worker failed", run = function()
+	worker_status("failed")
+end }
 local stub_lanes = lanes :: any
 stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: string?)
 	note(`watch:{id or "none"}{if frozen then ":frozen" else ""}`)

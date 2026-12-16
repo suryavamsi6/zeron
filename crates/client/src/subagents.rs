@@ -109,7 +109,8 @@ pub fn subagents(entries: &[Arc<SessionMessageEntry>]) -> Vec<SubagentInfo> {
             let state = match (subagent_ref, subagent_status) {
                 (Some(_), Some(SubagentStatus::Running)) => SubagentState::Running,
                 (Some(_), Some(SubagentStatus::Failed)) => SubagentState::Failed,
-                (Some(_), Some(SubagentStatus::Done)) => SubagentState::Done,
+                // Keep the older mobile/client enum's terminal behavior.
+                (Some(_), Some(SubagentStatus::Done | SubagentStatus::Interrupted)) => SubagentState::Done,
                 _ if *is_error => SubagentState::Failed,
                 _ if !*resolved => SubagentState::Running,
                 _ => SubagentState::Done,

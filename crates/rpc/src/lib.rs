@@ -47,8 +47,6 @@ pub mod methods {
     pub const SET_TITLE_SETTINGS: &str = "SetTitleSettings";
     pub const GET_COMMIT_CREDIT: &str = "GetCommitCredit";
     pub const SET_COMMIT_CREDIT: &str = "SetCommitCredit";
-    pub const GET_DEEPSEEK_PROFILE: &str = "GetDeepseekProfile";
-    pub const SET_DEEPSEEK_PROFILE: &str = "SetDeepseekProfile";
     pub const GET_NATIVE_SUBAGENTS: &str = "GetNativeSubagents";
     pub const SET_NATIVE_SUBAGENTS: &str = "SetNativeSubagents";
     pub const GET_CODE_MODE: &str = "GetCodeMode";
@@ -150,6 +148,7 @@ pub mod methods {
     pub const UPSERT_PROJECT_ACTION: &str = "UpsertProjectAction";
     pub const DELETE_PROJECT_ACTION: &str = "DeleteProjectAction";
     pub const RUN_PROJECT_ACTION: &str = "RunProjectAction";
+    pub const CONTROL_NATIVE_CHILD: &str = "ControlNativeChild";
     pub const STOP_BACKGROUND_TASK: &str = "StopBackgroundTask";
     pub const READ_BACKGROUND_TASK_OUTPUT: &str = "ReadBackgroundTaskOutput";
     pub const AWAIT_BACKGROUND: &str = "AwaitBackground";
@@ -315,8 +314,6 @@ pub fn local_only(method: &str) -> bool {
         method,
         methods::ACCESS_TOKEN
             | methods::STEP_UP
-            | methods::GET_DEEPSEEK_PROFILE
-            | methods::SET_DEEPSEEK_PROFILE
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
             | methods::QUIT_CHECK
@@ -626,15 +623,6 @@ mod tests {
             assert!(local_only(method), "{method}");
             assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
             assert!(!agent_allowed(method), "{method}");
-        }
-    }
-
-    #[test]
-    fn local_deepseek_profile_is_never_configurable_by_a_peer_or_agent() {
-        for method in [methods::GET_DEEPSEEK_PROFILE, methods::SET_DEEPSEEK_PROFILE] {
-            assert!(local_only(method));
-            assert!(peer_refused(method, &serde_json::Value::Null));
-            assert!(!agent_allowed(method));
         }
     }
 

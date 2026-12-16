@@ -523,7 +523,6 @@ fn harness_wire(harness: &HarnessId) -> String {
 
 fn agent_name(harness: &HarnessId) -> &str {
     match harness {
-        HarnessId::DeepSeek => "DeepSeek Harness",
         HarnessId::ClaudeCode => "Claude Code",
         HarnessId::Codex => "Codex",
         HarnessId::Cursor => "Cursor",

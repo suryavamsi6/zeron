@@ -5,6 +5,7 @@ pub(crate) mod normalize;
 pub(crate) mod rpc;
 pub(crate) mod sessions;
 pub(crate) mod ui;
+mod workers;
 
 use crate::{
     Harness, HarnessError, RunControls,
@@ -195,6 +196,11 @@ pub(crate) fn spawn(launch: Launch<'_>) -> Result<Process, HarnessError> {
         }
     }
     crate::apply_run_env(&mut cmd, launch.run_env);
+    // A globally installed package must not double-register with the bundled
+    // version or turn native workers back on when disabled by the host.
+    if launch.label == "Pi" {
+        cmd.env("ZERON_PI_WORKERS_HOST", "1");
+    }
     cmd.args(&launch.args)
         .current_dir(launch.cwd)
         .stdin(Stdio::piped())
@@ -285,7 +291,7 @@ impl Process {
             if frame["type"] == "response" && frame["id"] == id {
                 return Ok(response_data(frame, self.label));
             }
-            if frame["type"] == "extension_ui_request" {
+            if frame["type"] == "extension_ui_request" && workers::notification(&frame).is_none() {
                 self.dialogs.request(self.transport.client.clone(), &frame);
             } else {
                 backlog.push(frame);
@@ -356,6 +362,7 @@ impl Harness for PiHarness {
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         let model = |r: &RunRequest| r.model.as_deref().filter(|m| *m != "default").is_some();
         live.cwd == next.cwd
+            && workers::auto(live) == workers::auto(next)
             && (model(next) || !model(live))
             && (thinking_selected(next) || !thinking_selected(live))
     }
@@ -414,7 +421,7 @@ impl Harness for PiHarness {
             provider: None,
             description: Some("Model configured in Pi".into()),
             reasoning_levels: vec![],
-            options: vec![],
+            options: catalog::options(&Value::Null),
         }]
     }
     async fn run(
@@ -441,13 +448,26 @@ impl Harness for PiHarness {
             request.resume = None;
         }
         let mut args = args;
+        let enabled = workers::enabled(&request);
+        let version = if request.zeron_mcp_only || enabled {
+            crate::executable::binary_version(&self.resolve_executable()?)
+        } else {
+            None
+        };
         if request.zeron_mcp_only {
-            let version = self
-                .resolve_executable()
-                .ok()
-                .and_then(|exe| crate::executable::binary_version(&exe));
-            args.extend(no_mcp_arg(version));
+            args.extend(no_mcp_arg(version.clone()));
         }
+        let workers = if enabled {
+            // Pi introduced built-in MCP in 1.0.4. Unknown versions must
+            // disable it or fail visibly rather than leaking inherited tools.
+            let disable_mcp = version.is_none_or(|version| version >= NO_MCP_SINCE);
+            Some(
+                workers::Workers::attach(&request, &mut args, controls.turn.clone(), disable_mcp)
+                    .await?,
+            )
+        } else {
+            None
+        };
         args.extend(append_system_prompt_args(&request));
         let process = self.spawn(
             Path::new(&request.cwd),
@@ -462,6 +482,7 @@ impl Harness for PiHarness {
         let idle_queue_timeout = self.idle_queue_timeout;
         tokio::spawn(async move {
             let mut runner = Runner {
+                workers,
                 store,
                 interrupted: false,
                 extension_commands: HashSet::new(),
@@ -504,6 +525,11 @@ impl Harness for PiHarness {
             if let Err(error) = result {
                 runner.norm.error = Some(runner.process.failure_message(error).await);
             }
+            if let Some(workers) = &mut runner.workers {
+                for event in workers.shutdown() {
+                    let _ = runner.emit(event).await;
+                }
+            }
             runner.process.shutdown(kill_grace).await;
             let _ = runner.finish().await;
         });
@@ -527,6 +553,7 @@ struct Delivery {
     opens_turn: bool,
 }
 struct Runner {
+    workers: Option<workers::Workers>,
     extension_commands: HashSet<String>,
     auto_compaction: bool,
     interrupted: bool,
@@ -961,6 +988,11 @@ impl Runner {
         }) {
             return Ok(());
         }
+        // A background worker can outlive the model step that started it.
+        // The final worker event installs a fresh ordered state barrier.
+        if self.workers.as_ref().is_some_and(workers::Workers::active) && !self.interrupted {
+            return Ok(());
+        }
         let busy = data["isStreaming"] != false || data["isCompacting"] != false;
         let queued = data["pendingMessageCount"].as_u64().unwrap_or(0);
         if busy {
@@ -1016,6 +1048,20 @@ impl Runner {
         self.finish().await
     }
     async fn frame(&mut self, frame: Value) -> Result<(), HarnessError> {
+        if let Some(message) = workers::notification(&frame) {
+            if let Some(workers) = &mut self.workers {
+                let busy = workers.active();
+                let events = workers.receive(message);
+                let drained = busy && !workers.active();
+                for event in events {
+                    self.emit(event).await?;
+                }
+                if drained && self.active && !self.interrupted {
+                    self.query_state(json!({"type":"get_state"}), Pending::Barrier(self.epoch))?;
+                }
+            }
+            return Ok(());
+        }
         if frame["type"] == "queue_update" {
             let queue: Vec<String> = frame["steering"]
                 .as_array()

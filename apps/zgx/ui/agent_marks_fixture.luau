@@ -7,7 +7,6 @@ type Agent = { name: string, seed: string, mark: string?, src: string?, by: stri
 local BUILT_IN: { Agent } = {
 	{ name = "Claude Code", seed = "claude-code", mark = "claude", by = "Anthropic" },
 	{ name = "Codex", seed = "codex", mark = "openai", by = "OpenAI" },
-	{ name = "DeepSeek Harness", seed = "deepseek", mark = "deepseek", by = "DeepSeek" },
 	{ name = "Cursor", seed = "cursor", mark = "cursor", by = "Cursor" },
 	{ name = "Antigravity", seed = "antigravity", mark = "antigravity", by = "Google" },
 }

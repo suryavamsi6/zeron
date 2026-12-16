@@ -107,6 +107,54 @@ async fn terminal_contract_handles_normal_errors_retries_compaction_and_consumed
     }
 }
 
+// Runs in the Windows native-fixture lane too: Pi receives the private
+// extension only with a complete host grant and no overriding run-level ban.
+#[tokio::test]
+async fn worker_extension_needs_a_scoped_grant_and_respects_disable() {
+    for (grant, chat, disabled, expected) in [
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, false),
+        (true, true, false, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(dir.path(), "native-worker-launch");
+        req.disable_native_subagents = disabled;
+        if grant {
+            req.model_options
+                .insert("pi_workers_enabled".into(), "on".into());
+        }
+        if chat {
+            req.model_options
+                .insert("pi_workers_chat".into(), "test-chat".into());
+        }
+        let (controls, _, _) = controls();
+        let stream = harness()
+            .with_session_store(dir.path().join("index"))
+            .run(req, controls)
+            .await
+            .unwrap();
+        let events: Vec<_> = tokio::time::timeout(
+            Duration::from_secs(10),
+            stream.map(Result::unwrap).collect(),
+        )
+        .await
+        .unwrap();
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            text,
+            format!("reply:native-worker-launch:{expected}"),
+            "{events:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn nested_agent_environment_is_not_inherited() {
     if std::env::var_os("CLAUDECODE").is_none() {

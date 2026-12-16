@@ -16,6 +16,17 @@ local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
 local M = {}
 
+-- Delegation can spend extra model requests without prompting. Never copy
+-- that consent to a different chat, or mutate the current chat's selection.
+function M.inherited_options(options: { [string]: any }?): { [string]: any }?
+	if not options or options.pi_delegation == nil then
+		return options
+	end
+	local copy = table.clone(options)
+	copy.pi_delegation = nil
+	return copy
+end
+
 M.text = ui.shared("chat.composer.text", "")
 M.atoms = ui.shared("chat.composer.atoms", {} :: { ComposerAtoms.AtomEntry })
 M.cargo = ui.shared("chat.composer.cargo", {} :: { any })

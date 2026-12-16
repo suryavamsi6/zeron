@@ -35,6 +35,7 @@ pub const BLOCKED: &[&str] = &[
     "chat.send",
     "chat.respond",
     "chat.respond_child",
+    "chat.native_child_control",
     "chat.queue",
     "chat.queue_edit",
     "chat.queue_finish",

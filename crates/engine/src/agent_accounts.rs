@@ -917,7 +917,6 @@ impl AgentAccounts {
         };
 
         let mut providers: Vec<(HarnessId, Vec<Slot>)> = [
-            HarnessId::DeepSeek,
             HarnessId::ClaudeCode,
             HarnessId::Codex,
             HarnessId::Cursor,
@@ -937,12 +936,6 @@ impl AgentAccounts {
         if let Some(slot) = self.muse_active() {
             active_keys
                 .entry(HarnessId::Muse)
-                .or_default()
-                .insert(slot.account_key);
-        }
-        if let Some(slot) = self.deepseek_active() {
-            active_keys
-                .entry(HarnessId::DeepSeek)
                 .or_default()
                 .insert(slot.account_key);
         }
@@ -1106,7 +1099,6 @@ impl AgentAccounts {
             HarnessId::Devin => self.write_devin_credentials(&slot.credentials)?,
             HarnessId::Antigravity => self.write_antigravity_token(&slot.credentials).await?,
             HarnessId::Muse => self.set_muse_active(Some(&slot.id))?,
-            HarnessId::DeepSeek => self.set_deepseek_active(Some(&slot.id))?,
             HarnessId::Opencode | HarnessId::Pi => {
                 let key = slot.store_key.as_deref().ok_or_else(|| {
                     EngineError::Other("That saved login names no provider.".into())
@@ -1611,8 +1603,6 @@ impl AgentAccounts {
             && row.is_some_and(|a| a.active && a.auth_kind == Some(AgentAuthKind::ApiKey))
         {
             self.set_claude_key(None)?;
-        } else if harness == HarnessId::DeepSeek && row.is_some_and(|a| a.active) {
-            self.set_deepseek_active(None)?;
         } else if row.is_some_and(|a| a.active) {
             let expected = self
                 .live_account_key(harness, store_key.as_deref())
@@ -6337,7 +6327,7 @@ async fn antigravity_keychain_tokens_for_sign_out()
 fn provider_group(harness: HarnessId, store_key: Option<&str>) -> Option<String> {
     matches!(
         harness,
-        HarnessId::DeepSeek | HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes
+        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes
     )
     .then(|| store_key.map(str::to_string))
     .flatten()
@@ -6345,7 +6335,6 @@ fn provider_group(harness: HarnessId, store_key: Option<&str>) -> Option<String>
 
 fn harness_slug(harness: HarnessId) -> &'static str {
     match harness {
-        HarnessId::DeepSeek => "deepseek",
         HarnessId::ClaudeCode => "claude-code",
         HarnessId::Codex => "codex",
         HarnessId::Cursor => "cursor",

@@ -704,7 +704,6 @@ impl PendingSwitch {
 
 pub(crate) fn known_harness_name(id: &str) -> &str {
     match id {
-        "deepseek" => "DeepSeek Harness",
         "claude-code" => "Claude Code",
         "codex" => "Codex",
         "cursor" => "Cursor",
@@ -1083,6 +1082,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         command(&text(&id), json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
+    host.async_action("chat.native_child_control", |args| {
+        let allowed = crate::plugins::preview::refuse("chat.native_child_control");
+        async move {
+            allowed?;
+            native_child_control(args).await.map_err(String::from)
+        }
+    });
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
     host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
     host.async_action("chat.warm", move |args| async move { warm(args).await.map_err(String::from) });
@@ -1110,7 +1116,8 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let v = view.clone();
     host.async_action("chat.configure", move |args| {
         let v = v.clone();
-        let access = args.field("access").is_some();
+        let access = args.field("access").is_some()
+            || args.field("options").is_some_and(|options| options.field("pi_delegation").is_some());
         let allowed = if access { crate::plugins::preview::refuse("chat.configure") } else { Ok(()) };
         async move { allowed?; v.configure(args).await.map(|_| Value::Nil).map_err(String::from) }
     });
@@ -3246,7 +3253,9 @@ fn mark(id: &str) -> String {
 impl View {
     fn open_chat(self: &Rc<Self>, id: Option<String>) {
         let same = self.open.borrow().as_ref().map(|o| o.id.clone()) == id;
-        if same {
+        // A resumed worker can reuse its frozen transcript ID. In that case we
+        // must replace the snapshot with a live subscription even for the same ID.
+        if same && !self.snapshot.get() {
             return;
         }
         let chats = CHATS.with(Rc::clone);
@@ -4432,6 +4441,26 @@ fn queued_attachment(path: &str) -> Value {
         fields.push(("src", Value::from(path)));
     }
     Value::record(fields)
+}
+
+async fn native_child_control(args: Value) -> Result<Value, Outcome> {
+    let id = args.field("session").map(text).unwrap_or_default();
+    let child = args.field("child").map(text).unwrap_or_default();
+    let action = args.field("action").map(text).unwrap_or_default();
+    if id.is_empty() || child.is_empty() {
+        return Err("missing");
+    }
+    let chats = CHATS.with(Rc::clone);
+    let mut params = json!({ "chatId": id, "childRef": child, "action": action });
+    if let Some(message) = args.field("text").filter(|v| matches!(v, Value::Str(_))) {
+        params["text"] = json!(text(message));
+    }
+    if let Some(device) = chats.chat(&id).and_then(|c| chats.target(&c)) {
+        params["targetDeviceId"] = json!(device);
+    }
+    let reply = engine::get().call("ControlNativeChild", params).await
+        .map_err(|e| engine::outcome(&e))?;
+    Ok(Value::Bool(reply["available"] == true))
 }
 
 async fn stop_task(args: Value) -> Result<Value, Outcome> {

@@ -385,7 +385,6 @@ fn method_value(m: &Json) -> Value {
 
 pub(crate) fn mark(id: &str) -> Option<&'static str> {
     Some(match id {
-        "deepseek" => "deepseek",
         "claude-code" => "claude",
         "codex" => "openai",
         "cursor" => "cursor",

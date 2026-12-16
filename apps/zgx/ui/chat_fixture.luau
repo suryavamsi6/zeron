@@ -432,6 +432,9 @@ stub.warm_taken = function(id: string)
 end
 stub.send = function(req: any)
 	note(`send:{req.session or "new"}:{req.text}`)
+	if req.options and req.options.pi_delegation then
+		note(`delegation:{req.options.pi_delegation}`)
+	end
 	if req.at or req.issued_at or req.sent_at or req.expires_at then
 		note(`stamped:{req.text}`)
 	end
@@ -1231,15 +1234,6 @@ ui.command {
 	title = "A session with no model",
 	run = function()
 		META.s3 = { title = "No model", project = "atlas", access = "full", plan = false }
-		TRANSCRIPTS.s3 = { { id = "z1", role = "user", text = "Hi" } }
-		seed()
-	end,
-}
-ui.command {
-	id = "deepseek_model_less",
-	title = "A DeepSeek session with no model",
-	run = function()
-		META.s3 = { title = "DeepSeek chat", project = "atlas", agent = "deepseek", harness = "deepseek", access = "supervised", plan = false }
 		TRANSCRIPTS.s3 = { { id = "z1", role = "user", text = "Hi" } }
 		seed()
 	end,

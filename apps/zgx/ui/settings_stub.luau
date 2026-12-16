@@ -97,8 +97,7 @@ local engine: { [string]: any } = {
 		effectiveDirectory = "~/.zeron/worktrees",
 	},
 	GetTitleSettings = {},
-	GetDeepseekProfile = { enabled = false },
-	GetNativeSubagents = { switchable = { "claude-code" }, off = {} },
+	GetNativeSubagents = { switchable = { "claude-code", "pi" }, off = {} },
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
 	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
@@ -276,7 +275,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			if m == "SetZeronMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
 				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
 			end
-			if m == "SetCommitCredit" or m == "SetDeepseekProfile" then
+			if m == "SetCommitCredit" then
 				engine[get] = { enabled = arg.params.enabled, cloud = false }
 			elseif m == "SetWorktreeSettings" then
 				local w = table.clone(engine[get])
@@ -294,6 +293,16 @@ local answers: { [string]: (arg: any) -> any } = {
 					table.remove(on, idx)
 				end
 				engine[get] = { supported = cur.supported, on = on }
+			elseif m == "SetNativeSubagents" then
+				local cur = engine[get]
+				local off = table.clone(cur.off)
+				local idx = table.find(off, arg.params.harness)
+				if arg.params.enabled and idx then
+					table.remove(off, idx)
+				elseif not arg.params.enabled and not idx then
+					table.insert(off, arg.params.harness)
+				end
+				engine[get] = { switchable = cur.switchable, off = off }
 			elseif m == "SetCodeMode" then
 				local cur = engine[get]
 				local enabled = table.clone(cur.enabled)
@@ -306,6 +315,9 @@ local answers: { [string]: (arg: any) -> any } = {
 				engine[get] = { supported = cur.supported, enabled = enabled }
 			end
 			return settled(engine[get])
+		end
+		if m == "GetNativeSubagents" and arg.params.targetDeviceId == "box" then
+			return settled({ switchable = { "claude-code" }, off = {} })
 		end
 		return settled(engine[m])
 	end,

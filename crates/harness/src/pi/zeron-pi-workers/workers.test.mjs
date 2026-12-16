@@ -1,0 +1,321 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync, linkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
+import extension, { allowedReaders, registerWorkers } from "./workers.mjs";
+import reader, { inspectWorkspace } from "./worker-reader.mjs";
+
+function temp(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-worker-test-"));
+  t.after(() => rmSync(dir, {force:true,recursive:true}));
+  return dir;
+}
+function replace(t, obj, key, value) {
+  const old = obj[key];
+  obj[key] = value;
+  t.after(() => { if (old === undefined) delete obj[key]; else obj[key] = old; });
+}
+function fixture(t, entries = []) {
+  const cwd = temp(t);
+  const handlers = {}, tools = {}, commands = {}, notices = [], reports = [];
+  const ctx = {
+    cwd, model:{provider:"local",id:"test"}, hasUI:true,
+    sessionManager:{
+      getSessionId:() => "parent",
+      getSessionDir:() => cwd,
+      getSessionFile:() => path.join(cwd,"parent.jsonl"),
+      getBranch:() => entries,
+    },
+    ui:{
+      notify:text => notices.push(text.startsWith("zeron-pi-worker:nonce:") ? JSON.parse(text.split("nonce:")[1]) : text),
+      confirm:async () => false,
+    },
+  };
+  const pi = {
+    getActiveTools:() => ["read","pi_spawn_agent"],
+    registerTool:tool => { tools[tool.name] = tool; },
+    registerCommand:(name,command) => { commands[name] = command; },
+    on:(name,fn) => { handlers[name] = fn; },
+    appendEntry:(customType,data) => entries.push({type:"custom",customType,data}),
+    sendMessage:(message,options) => reports.push({message,options}),
+  };
+  t.after(() => handlers.session_shutdown?.());
+  const call = async (name, args, signal) => {
+    const answer = await tools[name].execute("tool", args, signal, null, ctx);
+    return JSON.parse(answer.content[0].text);
+  };
+  return {pi,ctx,tools,commands,notices,reports,handlers,call,entries};
+}
+
+test("stock Pi grants confined search instead of shell, restricted parents remain restricted", () => {
+  assert.deepEqual(allowedReaders(["read","bash","edit","write"]),["read","ls","find","grep"]);
+  assert.deepEqual(allowedReaders(["read","find","edit"]),["read","find"]);
+  assert.deepEqual(allowedReaders(["read"]),["read"]);
+  assert.deepEqual(allowedReaders(["bash","ls","grep","find"]),[]);
+});
+
+test("reader limits, relative paths, private config, no shell, links and traversal", async t => {
+  const cwd = temp(t);
+  mkdirSync(path.join(cwd,"agent"));
+  writeFileSync(path.join(cwd,"agent","credentials.txt"), "private marker");
+  replace(t,process.env,"PI_CODING_AGENT_DIR",path.join(cwd,"agent"));
+  replace(t,process.env,"ZERON_PI_READER_TOOLS","worker_read,worker_bash");
+  const tools = [];
+  reader({registerTool:tool => tools.push(tool.name)});
+  assert.deepEqual(tools,["worker_read"]);
+  const query = (kind,input) => inspectWorkspace(cwd,kind,input);
+  writeFileSync(path.join(cwd,"project.txt"), "first\nSecond\n" + "marker".repeat(10000));
+  writeFileSync(path.join(cwd,".env"), "hidden marker");
+  writeFileSync(path.join(cwd,"binary"), Buffer.from([0,10,30]));
+  assert.match(await query("read",{path:"project.txt",offset:2}), /^2: Second/);
+  assert.match(await query("read",{path:"project.txt"}), /\[truncated\]$/);
+  assert.equal(await query("find",{pattern:"project"}), "project.txt");
+  assert.equal(await query("grep",{pattern:"second"}), "project.txt:2: Second");
+  assert.doesNotMatch(await query("grep",{pattern:"marker"}),/private|hidden/);
+  for (const file of [".env","binary","../parent","C:\\path","a/../project.txt","agent/credentials.txt","project.txt:secret",cwd]) {
+    await assert.rejects(query("read",{path:file}));
+  }
+  if (process.platform !== "win32") {
+    symlinkSync(path.join(cwd,"agent"),path.join(cwd,"link"));
+    await assert.rejects(query("read",{path:"link/credentials.txt"}), /links/);
+    linkSync(path.join(cwd,".env"),path.join(cwd,"ordinary"));
+    await assert.rejects(query("read",{path:"ordinary"}), /ordinary/);
+  }
+});
+
+test("standalone is manual, confirms, and cannot duplicate Zeron's injected copy", async t => {
+  const {pi,ctx,tools,commands,notices,handlers,call} = fixture(t);
+  replace(t,process.env,"ZERON_PI_WORKERS_MODE","manual");
+  replace(t,process.env,"ZERON_PI_WORKERS_HOST","1");
+  extension(pi);
+  assert.deepEqual(Object.keys(tools), []);
+  assert.deepEqual(Object.keys(commands), []);
+  delete process.env.ZERON_PI_WORKERS_HOST;
+  extension(pi);
+  handlers.session_start({},ctx);
+  assert.match(handlers.before_agent_start({systemPrompt:"original"}).systemPrompt,/Only delegate when/);
+  assert.equal(tools.pi_spawn_agent.executionMode,"sequential");
+  await commands["pi-workers"].handler("",ctx);
+  assert.equal(notices.at(-1),"No Pi workers in this session.");
+  await commands["pi-workers"].handler("stop unknown",ctx);
+  assert.match(notices.at(-1),/Unknown Pi worker/);
+  await assert.rejects(call("pi_spawn_agent",{role:"Reviewer",task:"Check the PR"}),/not approved/);
+  await assert.rejects(call("pi_spawn_agent",{role:"constructor",task:"Invalid"}),/Choose Explorer/);
+  ctx.hasUI = false;
+  ctx.ui.confirm = async () => true;
+  await assert.rejects(call("pi_spawn_agent",{role:"Explorer",task:"Explore"}),/not approved/);
+  await assert.rejects(call("pi_send_input",{id:"unknown",text:"go"}),/Unknown Pi worker/);
+});
+
+// A tiny child fixture drives the real spawn/stdin/stdout path without an
+// installed Pi or a model. An ignored Rust test also uses an actual Pi binary.
+function childFixture(t, f) {
+  const fake = path.join(f.ctx.cwd,"mock.mjs");
+  writeFileSync(fake, String.raw`
+import { createInterface } from "node:readline";
+import { appendFileSync } from "node:fs";
+if (process.argv.includes("--version")) {
+  appendFileSync("version-count.txt", "probe\n");
+  console.log("1.10.0");
+  process.exit(0);
+}
+const argv = process.argv;
+const id = argv[argv.indexOf("--session-id")+1];
+const post = obj => process.stdout.write(JSON.stringify(obj)+"\n");
+const reply = (req,data) => post({type:"response",id:req.id,success:true,data});
+const finish = (text = "ok\u2028end") => {
+  post({type:"message_end",message:{role:"assistant",content:[{type:"text",text}],stopReason:"stop"}});
+  post({type:"agent_end"});
+  post({type:"agent_settled"});
+};
+if (process.env.ZERON_PI_READER_TOOLS !== "worker_read" ||
+    !argv.includes("--no-extensions") || !argv.includes("--no-mcp") ||
+    !argv.includes("--no-builtin-tools")) process.exit(2);
+createInterface({input:process.stdin}).on("line", line => {
+  const req=JSON.parse(line);
+  if(req.type==="get_state") {
+    const thinking = argv.indexOf("--thinking");
+    const thinkingLevel = thinking < 0 || argv[thinking+1] === "max" ? "off" : argv[thinking+1];
+    return reply(req,{sessionId:id,model:{provider:"local",id:"test"},thinkingLevel});
+  }
+  if(req.type==="prompt"){
+    reply(req);
+    if(req.message.includes("hold")) post({type:"message_start",message:{role:"assistant"}});
+    else if(req.message.includes("invalid")) process.stdout.write("nope\n");
+    else finish(req.message.includes("long") ? "long ".repeat(2000) : undefined);
+  } else if(req.type==="steer"){reply(req);finish();}
+  else if(req.type==="clear_queue") reply(req);
+  else if(req.type==="abort") post({type:"agent_settled"});
+});
+`);
+  replace(t,process.argv,1,fake);
+}
+
+async function hosted(t) {
+  const f = fixture(t);
+  childFixture(t,f);
+  const server = createServer();
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => server.close());
+  registerWorkers(f.pi, {nonce:"nonce",chatId:"chat",port:server.address().port,mode:"auto",readerPath:"reader",disableMcp:true});
+  const connected = once(server,"connection");
+  f.handlers.session_start({},f.ctx);
+  const [socket] = await connected;
+  t.after(() => socket.destroy());
+  const [hello] = await once(socket,"data");
+  assert.equal(JSON.parse(hello.toString()).nonce,"nonce");
+  assert.equal(f.tools.pi_spawn_agent.executionMode,"parallel");
+  assert.deepEqual(f.commands, {});
+  return {...f,socket};
+}
+
+test("hosted background summaries, unique IDs and duplicate terminal suppression", async t => {
+  const {call,notices,reports,entries} = await hosted(t);
+  const running = await call("pi_spawn_agent",{role:"Explorer",task:"fast"});
+  assert.equal(running.status,"running");
+  for (let n=0; !reports.length && n<200; n++) await sleep(10);
+  assert.equal(reports.length,1);
+  assert.equal(reports[0].options.triggerTurn,true);
+  assert.equal(reports[0].options.deliverAs,"followUp");
+  assert.equal((await call("pi_wait_agent",{id:running.id})).result,"ok\u2028end");
+  assert.equal(notices.filter(n=>n.kind==="finish").length,1);
+  assert.equal(entries[0].data.id,running.id);
+  await assert.rejects(call("pi_send_input",{id:running.id,text:"resume"}),/missing or ambiguous/);
+  const bad = await call("pi_spawn_agent",{role:"Reviewer",task:"invalid",background:false});
+  assert.equal(bad.status,"failed");
+  assert.notEqual(bad.id,running.id);
+  assert.equal(reports.length,1);
+});
+
+test("hosted concurrency bound, addressed steer and stop, foreground wait isolation", async t => {
+  const {call,notices,socket,reports} = await hosted(t);
+  const worker = role => call("pi_spawn_agent",{role,task:"hold"});
+  const [a,b] = await Promise.all([worker("Explorer"),worker("Planner")]);
+  await assert.rejects(worker("Reviewer"),/Two Pi workers/);
+  for (let n=0; notices.filter(x=>x.kind==="frame").length<2 && n<200; n++) await sleep(10);
+  const waited = call("pi_wait_agent",{id:b.id});
+  socket.write(JSON.stringify({id:b.id,requestId:"command",action:"steer",text:"wrap up"})+"\n");
+  assert.equal((await call("pi_stop_agent",{id:a.id})).status,"interrupted");
+  assert.equal((await waited).status,"done");
+  assert.ok(notices.some(e=>e.kind==="ack" && e.requestId==="command" && !e.error));
+  assert.ok(notices.some(e=>e.kind==="input" && e.id===b.id && e.text==="wrap up"));
+  assert.equal(reports.length,0);
+});
+
+test("losing the private connection settles active cards, without another model turn or reconnect", async t => {
+  const {call,socket,notices,reports} = await hosted(t);
+  const worker = await call("pi_spawn_agent",{role:"Planner",task:"hold"});
+  socket.destroy();
+  for (let n=0; !notices.some(e=>e.kind==="finish") && n<200; n++) await sleep(10);
+  const finished = notices.filter(e=>e.kind==="finish" && e.id===worker.id);
+  assert.equal(finished.length,1);
+  assert.equal(finished[0].status,"interrupted");
+  assert.equal(reports.length,0);
+  await assert.rejects(call("pi_spawn_agent",{role:"Explorer",task:"try again"}),/bridge unavailable/);
+});
+
+test("wrong project and session deny resumed jobs; no read tool means no worker", async t => {
+  const {pi,ctx,call,entries,notices} = await hosted(t);
+  pi.getActiveTools = () => ["bash","write"];
+  await assert.rejects(call("pi_spawn_agent",{role:"Explorer",task:"read"}),/no read/);
+  assert.equal(entries.length,0);
+  pi.getActiveTools = () => ["read"];
+  const worker = await call("pi_spawn_agent",{role:"Explorer",task:"run",background:false});
+  const send = () => call("pi_send_input",{id:worker.id,text:"follow-up"});
+  ctx.cwd = temp(t);
+  await assert.rejects(send(), /original project/);
+  ctx.sessionManager.getSessionId = () => "different";
+  await assert.rejects(send(), /Unknown Pi worker/);
+  assert.equal(notices.filter(e=>e.kind==="reopen").length,0);
+});
+
+test("one batch wait gets both results in order without replaying background reports", async t => {
+  const {call,notices,reports} = await hosted(t);
+  const [a,b] = await Promise.all(["Explorer","Reviewer"].map(role => call("pi_spawn_agent",{role,task:"long"})));
+  const answer = await call("pi_wait_agent",{ids:[b.id,a.id]});
+  assert.equal(answer.timed_out,false);
+  assert.deepEqual(answer.workers.map(x => [x.id,x.status]),[[b.id,"done"],[a.id,"done"]]);
+  assert.ok(answer.workers.every(x => x.result.endsWith("[truncated]")));
+  assert.ok(answer.workers.reduce((sum,x) => sum+x.result.length,0) <= 6000);
+  assert.equal(reports.length,0);
+  assert.equal(notices.filter(x => x.kind==="finish").length,2);
+  await assert.rejects(call("pi_wait_agent",{id:a.id,ids:[b.id]}),/not both/);
+  await assert.rejects(call("pi_wait_agent",{ids:[a.id,a.id]}),/distinct/);
+});
+
+test("any, deadline and abort return control without interrupting the pending sibling", async t => {
+  const {call,notices,reports} = await hosted(t);
+  const [a,b] = await Promise.all([call("pi_spawn_agent",{role:"Explorer",task:"hold"}),
+    call("pi_spawn_agent",{role:"Planner",task:"fast"})]);
+  const first = await call("pi_wait_agent",{ids:[a.id,b.id],until:"any"});
+  assert.deepEqual(first.workers.map(x => x.status),["running","done"]);
+  assert.equal(reports.length,0);
+  const later = await call("pi_wait_agent",{ids:[a.id],timeout_seconds:1});
+  assert.equal(later.timed_out,true);
+  assert.equal(later.workers[0].status,"running");
+  const control = new AbortController();
+  const stoppedWaiting = call("pi_wait_agent",{ids:[a.id],until:"all"},control.signal);
+  control.abort();
+  await assert.rejects(stoppedWaiting,/wait interrupted/);
+  assert.equal(notices.filter(x => x.id===a.id && x.kind==="finish").length,0);
+  assert.equal((await call("pi_stop_agent",{id:a.id})).status,"interrupted");
+});
+
+test("standalone caches its successful version probe and lists/stops only this session's workers", async t => {
+  const f = fixture(t);
+  childFixture(t,f);
+  const hostCwd = process.cwd();
+  process.chdir(f.ctx.cwd);
+  t.after(() => process.chdir(hostCwd));
+  f.ctx.ui.confirm = async () => true;
+  f.ctx.sessionManager.getSessionFile = () => undefined;
+  extension(f.pi);
+  f.handlers.session_start({},f.ctx);
+  const first = await f.call("pi_spawn_agent",{role:"Reviewer",task:"read",background:false});
+  assert.equal(first.status,"done");
+  const second = await f.call("pi_spawn_agent",{role:"Explorer",task:"hold"});
+  await f.commands["pi-workers"].handler("list",f.ctx);
+  assert.match(f.notices.at(-1),new RegExp(second.id));
+  const joined = f.call("pi_wait_agent",{id:second.id});
+  await f.commands["pi-workers"].handler("stop " + second.id,f.ctx);
+  assert.equal((await joined).status,"interrupted");
+  assert.equal(readFileSync(path.join(f.ctx.cwd,"version-count.txt"),"utf8"),"probe\n");
+});
+
+test("standalone auto needs an explicit startup opt-in; host manual ignores it", async t => {
+  replace(t,process.env,"ZERON_PI_WORKERS_MODE","auto");
+  const local = fixture(t);
+  childFixture(t,local);
+  const oldCwd = process.cwd();
+  process.chdir(local.ctx.cwd);
+  t.after(() => process.chdir(oldCwd));
+  local.ctx.hasUI = false;
+  extension(local.pi);
+  local.handlers.session_start({},local.ctx);
+  assert.equal(local.tools.pi_spawn_agent.executionMode,"parallel");
+  assert.match(local.handlers.before_agent_start({systemPrompt:""}).systemPrompt,/Proactively/);
+  assert.equal((await local.call("pi_spawn_agent",{role:"Planner",task:"plan",background:false})).status,"done");
+
+  const host = fixture(t);
+  registerWorkers(host.pi,{mode:"manual"});
+  assert.equal(host.tools.pi_spawn_agent.executionMode,"sequential");
+  assert.match(host.handlers.before_agent_start({systemPrompt:""}).systemPrompt,/Only delegate when/);
+});
+
+test("same-model effort is passed through and checked before dispatch", async t => {
+  const {ctx,call,notices} = await hosted(t);
+  ctx.thinkingLevel = "low";
+  const a = await call("pi_spawn_agent",{role:"Explorer",task:"find code",background:false});
+  assert.equal(a.status,"done");
+  // Mock simulates Pi silently clamping an unsupported level to off.
+  ctx.thinkingLevel = "max";
+  const b = await call("pi_spawn_agent",{role:"Reviewer",task:"not dispatched",background:false});
+  assert.equal(b.status,"failed");
+  assert.match(b.result,/thinking level; no fallback/);
+  assert.equal(notices.filter(e => e.id===b.id && e.kind==="frame").length,0);
+});

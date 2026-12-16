@@ -1,7 +1,6 @@
 use crate::HarnessId;
 
-pub const PROVIDERS: [(HarnessId, &str, &str); 11] = [
-    (HarnessId::DeepSeek, "DeepSeek Harness", "deepseek"),
+pub const PROVIDERS: [(HarnessId, &str, &str); 10] = [
     (HarnessId::ClaudeCode, "Claude Code", "claude"),
     (HarnessId::Codex, "Codex", "codex"),
     (HarnessId::Cursor, "Cursor", "cursor-agent"),
@@ -48,10 +47,6 @@ pub fn provider_note(harness: HarnessId) -> Option<&'static str> {
             "Hermes manages its own credential pool and rotates through it. Accounts added \
              here go through `hermes auth add`; remove one with `hermes auth remove`.",
         ),
-        HarnessId::DeepSeek => Some(
-            "DeepSeek Harness uses a DeepSeek API key. Keys added here are kept by Zeron \
-             and injected only into DeepSeek runs.",
-        ),
         _ => None,
     }
 }
@@ -68,7 +63,6 @@ pub fn login_options(harness: HarnessId) -> Vec<LoginOption> {
         label,
     };
     match harness {
-        HarnessId::DeepSeek => Vec::new(),
         HarnessId::Opencode => vec![
             option("openai", "ChatGPT"),
             option("github-copilot", "GitHub Copilot"),
@@ -99,7 +93,6 @@ pub struct ApiKeyOption {
 pub fn api_key_options(harness: HarnessId) -> Vec<ApiKeyOption> {
     let key = |provider, label| ApiKeyOption { provider, label };
     match harness {
-        HarnessId::DeepSeek => vec![key("deepseek", "DeepSeek")],
         HarnessId::ClaudeCode => vec![key("anthropic", "Anthropic")],
         HarnessId::Pi | HarnessId::Opencode => vec![
             key("anthropic", "Anthropic"),
@@ -138,7 +131,7 @@ pub fn add_key_label(option: ApiKeyOption, in_group: bool) -> String {
 pub fn groups_by_provider(harness: HarnessId) -> bool {
     matches!(
         harness,
-        HarnessId::DeepSeek | HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes
+        HarnessId::Opencode | HarnessId::Pi | HarnessId::Hermes
     )
 }
 

@@ -121,7 +121,7 @@ function M.tasks(session: string?): { any }
 	local asking, active, finished = {}, {}, {}
 	for _, s in subagents:get() do
 		local task = { id = s.ref, kind = "agent", name = s.title }
-		if s.status == "done" or s.status == "failed" then
+		if s.status == "done" or s.status == "failed" or s.status == "interrupted" then
 			task.ended = s.status
 			task.failed = s.status == "failed" or nil
 			table.insert(finished, 1, task)
@@ -240,7 +240,7 @@ function M.open(session: string, lane: { kind: string, id: string, title: string
 end
 
 function M.open_subagent(session: string, sub: any)
-	local frozen = sub.status == "done" or sub.status == "failed"
+	local frozen = sub.status == "done" or sub.status == "failed" or sub.status == "interrupted"
 	M.open(session, { kind = "subagent", id = sub.ref, title = sub.title or locale.s("chat.lanes.subagent"), data = { frozen = frozen, parent = session } })
 end
 

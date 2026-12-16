@@ -68,7 +68,6 @@ pub(super) fn default_hermes_home() -> PathBuf {
 
 pub(super) fn cli_name(harness: HarnessId) -> &'static str {
     match harness {
-        HarnessId::DeepSeek => "dsh",
         HarnessId::ClaudeCode => "claude",
         HarnessId::Codex => "codex",
         HarnessId::Cursor => "Cursor",

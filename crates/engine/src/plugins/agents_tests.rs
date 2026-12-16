@@ -443,6 +443,7 @@ async fn agents_setting_a_model_checks_it_against_the_catalog_and_is_told_with_b
         (json!({ "op": "set_model", "chat": "c1", "model": "gpt" }), reason::NOT_FOUND),
         (json!({ "op": "set_model", "chat": "c1", "effort": "max" }), reason::NOT_FOUND),
         (json!({ "op": "set_model", "chat": "c1", "options": { "fast": "maybe" } }), reason::NOT_FOUND),
+        (json!({ "op": "set_model", "chat": "c1", "options": { "pi_delegation": "auto" } }), reason::BAD_CALL),
         (json!({ "op": "set_model", "chat": "c1", "provider": "codex", "model": "x" }), reason::BAD_CALL),
         (json!({ "op": "set_model", "chat": "c1", "model": "sonnet" }), reason::ALREADY),
         (json!({ "op": "set_model", "chat": "zz" }), reason::NOT_FOUND),

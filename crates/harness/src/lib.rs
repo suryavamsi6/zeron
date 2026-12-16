@@ -51,6 +51,24 @@ struct StopRequestState {
     pending: Option<Option<u64>>,
 }
 
+#[derive(Debug, Clone)]
+pub enum NativeChildOperation {
+    Steer(String),
+    Interrupt,
+}
+
+pub struct NativeChildRequest {
+    pub child: String,
+    pub operation: NativeChildOperation,
+    pub response: oneshot::Sender<Result<(), String>>,
+}
+
+#[derive(Default)]
+struct NativeChildren {
+    sender: Option<mpsc::Sender<NativeChildRequest>>,
+    active: std::collections::HashSet<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct TurnControl {
     stop: std::sync::Arc<tokio::sync::Notify>,
@@ -61,10 +79,34 @@ pub struct TurnControl {
     background: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     processes: std::sync::Arc<background::BackgroundWork>,
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    native_children: std::sync::Arc<std::sync::Mutex<NativeChildren>>,
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl TurnControl {
+    pub fn enable_native_children(&self, sender: mpsc::Sender<NativeChildRequest>) {
+        // A replaced runtime must not inherit the previous launch's live IDs.
+        let mut children = self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        children.active.clear();
+        children.sender = Some(sender);
+    }
+
+    pub fn set_native_child_running(&self, id: &str, running: bool) {
+        let mut children = self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if running {
+            children.active.insert(id.to_owned());
+        } else {
+            children.active.remove(id);
+        }
+    }
+
+    pub fn native_child(&self, matches: impl Fn(&str) -> bool) -> Option<(String, mpsc::Sender<NativeChildRequest>)> {
+        let children = self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sender = children.sender.as_ref().filter(|s| !s.is_closed())?;
+        let id = children.active.iter().find(|id| matches(id.as_str()))?;
+        Some((id.clone(), sender.clone()))
+    }
+
     pub fn enable_generation_scoped_stop(&self) {
         self.generation_scoped_stop
             .store(true, std::sync::atomic::Ordering::Release);
@@ -489,7 +531,6 @@ pub mod claude;
 pub mod codex;
 pub mod agent_ports;
 pub mod cursor;
-pub mod deepseek;
 pub(crate) mod executable;
 pub fn binary_version(path: &std::path::Path) -> Option<String> {
     executable::binary_version(path).map(|v| v.to_string())
@@ -833,7 +874,6 @@ pub use acp::AcpHarness;
 pub use claude::ClaudeHarness;
 pub use codex::CodexHarness;
 pub use cursor::CursorHarness;
-pub use deepseek::DeepSeekHarness;
 pub use opencode::OpencodeHarness;
 pub use muse::MuseHarness;
 pub use omp::OmpHarness;
@@ -1090,12 +1130,12 @@ pub(crate) fn with_system_instructions(
 pub fn supports_titles(id: HarnessId) -> bool {
     matches!(
         id,
-        HarnessId::Codex | HarnessId::ClaudeCode | HarnessId::DeepSeek | HarnessId::Mock
+        HarnessId::Codex | HarnessId::ClaudeCode | HarnessId::Mock
     )
 }
 
 pub fn switches_native_subagents(id: HarnessId) -> bool {
-    matches!(id, HarnessId::ClaudeCode)
+    matches!(id, HarnessId::ClaudeCode | HarnessId::Pi)
 }
 
 pub fn supports_code_mode(id: HarnessId) -> bool {
