@@ -1,56 +1,97 @@
-# Zeron
+# Zeron Pi Workers
 
-Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Oh My Pi, Antigravity, Muse Code, fx) locally by default, with optional multi-device sync.
+A standalone Pi package with three read-only roles. Zeron embeds the same source,
+so **do not install it separately to use it in Zeron**. No cloud service or
+additional npm dependency is required. Workers do make additional provider
+requests using the parent's selected Pi model and effective thinking level.
 
-*English | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [Español](README.es.md)*
+## Try it in standalone Pi
 
-![Zeron desktop app](docs/media/readme/app-screenshot.jpg)
+With Pi 0.85.1 or later:
 
-## Desktop app
-
-Download the latest release for your platform from [GitHub Releases](https://github.com/zeronsh/zeron/releases/latest):
-
-- **macOS** (Apple silicon, macOS 13+) — `zeron-<version>-macos-arm64.dmg`
-- **Windows** — `zeron-<version>-windows-x86_64-setup.exe`
-- **Linux** — `zeron-<version>-linux-<arch>.tar.gz`, then run its `install.sh`
-
-No account or network connection is needed; sessions stay on your device. The desktop app is built on [zgx](https://zgx.zeron.sh) (native Rust with a hot-reloading Luau UI supporting plugins, templates, and themes) and updates itself.
-
-## Headless (CLI)
-
-For servers and other machines without a display, such as a VPS that keeps agents running after you close your laptop. Linux only:
-
-```bash
-curl -fsSL https://zeron.sh/install.sh | sh
-zeron status
+```sh
+pi install git:github.com/suryavamsi6/zeron@pi-workers-v0.1.0
+pi list
 ```
 
-The installer starts the engine as a background service that survives reboots.
+Keep that directory available: Pi registers a local package path. Start a new
+Pi session and try:
 
-```bash
-zeron status      # local/synced mode and engine status
-zeron update      # update to the latest release
-zeron daemon start|stop|restart|status
+> Ask an Explorer to trace how this project discovers models and a Reviewer
+> to check the error paths. Do both in parallel. Wait for both results, then
+> explain the highest-risk issue with file and line references.
+
+Standalone defaults to one manual confirmation per launch. To let the model
+choose when to delegate for one Pi process, explicitly opt in when starting it:
+
+```sh
+ZERON_PI_WORKERS_MODE=auto pi
 ```
 
-## Multi-device sync (optional)
+In PowerShell, run `$env:ZERON_PI_WORKERS_MODE = 'auto'; pi`, then
+`Remove-Item Env:ZERON_PI_WORKERS_MODE` to return the shell to its default.
+This setting does not override Zeron's own controls. Auto may issue extra
+model requests. It runs independent foreground launches concurrently up to the
+same two-worker limit; Manual serializes approval dialogs. For Manual
+parallelism after consent, keep the launches in the background.
 
-Sign in to start an agent on one device and follow or drive it from another:
+The parent can call `pi_spawn_agent`
+with `role`, `task`, and optional `background` (default true);
+`pi_wait_agent` waits for the specified ID, `pi_send_input` sends a follow-up,
+and `pi_stop_agent` stops just that worker. In a terminal, `/pi-workers`
+lists IDs and statuses; `/pi-workers stop <id>` stops one without a model call.
+Join both workers with `pi_wait_agent({ids: [first, second], until: "all"})`.
+Use `until: "any"` for the first result or `timeout_seconds` (1–45) for a bounded
+wait without cancelling either worker. Remaining jobs continue normally.
+For a foreground assignment or a saved-session follow-up that the next step
+depends on, use `background: false`. It does not change live steering. A
+background result arrives as a follow-up, not a copy
+of the worker's intermediate tool logs. A refusal is a refusal, not a fallback
+to an unrestricted subprocess.
 
-```bash
-zeron daemon stop
-zeron login        # or: zeron logout to return to local-only
-zeron daemon start
-```
+## In Zeron
 
-Devices signed in to the same account can read and write each other's workspace files, so only sign in devices you trust. Existing local sessions are never uploaded.
+Under **Settings → Providers → Pi → Native subagents**, enable native workers.
+The Pi model's **Delegation** choice is **Manual** by default (confirm each
+launch or resume); **Auto** lets Pi decide when independent work merits
+delegation without a prompt per launch. Auto isn't a scheduler or a guarantee
+that every prompt starts workers. Disabling native workers takes precedence
+over the model choice. A separately installed copy of this package stays
+inert under Zeron. Other third-party Pi extensions are not managed by this
+switch.
 
-## Sponsors
+| Role | Use it for |
+| --- | --- |
+| Explorer | Locate files, trace behavior, cite evidence |
+| Reviewer | Find regressions, missing tests and actionable defects |
+| Planner | Outline an implementation, its risks and the tests to run |
 
-Thank you to [The Context Company](https://www.thecontextcompany.com/) for sponsoring Zeron. You can help fund Zeron's development too by [becoming a sponsor on GitHub](https://github.com/sponsors/zeronsh).
+Open each worker from **Subagents** for its own transcript. Live Stop and
+Steer target only an active worker. Steering takes up to 8,000 UTF-8 bytes
+and is queued, not an immediate interruption. To continue a finished worker,
+ask the parent to use
+`pi_send_input` with its existing ID. This requires a saved parent and child
+session, same owner, project, provider and model. A worker stopped by the user
+requires renewed confirmation. Reopening a transcript does not itself run
+anything. Workers aren't daemons and don't keep running after the host exits.
 
----
+Zeron binds the live controls to one Pi process at launch. If you use Pi's
+own `/reload` or switch sessions inside that process, restart the Pi session
+from Zeron to reconnect those controls.
 
-Developing or curious how it works? [Ask DeepWiki](https://deepwiki.com/zeronsh/zeron), read [ARCHITECTURE.md](ARCHITECTURE.md), or see [CONTRIBUTORS.md](CONTRIBUTORS.md) and [apps/zgx/README.md](apps/zgx/README.md).
+## Boundaries
 
-Licensed under the [MIT License](LICENSE).
+- At most two concurrent workers, 24 launches per parent process, 24 model
+  rounds and ten minutes per run. Parent results are capped at 6,000 characters.
+- Only a dedicated reader extension is supplied to each child. It requires
+  an active parent read tool. With parent read and Bash, workers get bounded
+  read/list/find/grep operations instead of shell access. Without Bash,
+  they get only the matching active read/list/find/grep tools. They take relative project
+  paths; hidden files, symlinks, selected sensitive paths, and large files are
+  deliberately excluded. No shell, edits, nested delegation or MCP servers.
+- This is **not an OS sandbox or separate checkout**. Use only trusted Pi
+  installations, credentials, providers and project settings. A model provided
+  only through a custom extension may be unavailable in a worker; a different
+  provider, model, or supported thinking level is not silently substituted.
+- Private host launch metadata and live controls do not pass through the
+  model's prompt. In standalone Pi there is no Zeron control socket or UI.
