@@ -440,9 +440,9 @@ async fn real_pi_workers_enforce_mode_capacity_and_independent_lifetimes() {
             req.model_options
                 .insert("pi_workers_enabled".into(), "on".into());
         }
-        if matches!(mode, "auto" | "resume" | "background") {
+        if mode == "manual" {
             req.model_options
-                .insert("pi_delegation".into(), "auto".into());
+                .insert("pi_delegation".into(), "manual".into());
         }
         req.model_options
             .insert("pi_workers_chat".into(), "workers-live".into());

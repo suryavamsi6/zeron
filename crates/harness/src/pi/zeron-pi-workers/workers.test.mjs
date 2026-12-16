@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
-import extension, { allowedReaders, registerWorkers } from "./workers.mjs";
+import extension, { judgeEvidence, allowedReaders, registerWorkers } from "./workers.mjs";
 import reader, { inspectWorkspace } from "./worker-reader.mjs";
 
 function temp(t) {
@@ -88,7 +88,7 @@ test("reader limits, relative paths, private config, no shell, links and travers
   }
 });
 
-test("standalone is manual, confirms, and cannot duplicate Zeron's injected copy", async t => {
+test("standalone explicit manual confirms, and cannot duplicate Zeron's injected copy", async t => {
   const {pi,ctx,tools,commands,notices,handlers,call} = fixture(t);
   replace(t,process.env,"ZERON_PI_WORKERS_MODE","manual");
   replace(t,process.env,"ZERON_PI_WORKERS_HOST","1");
@@ -128,8 +128,8 @@ const argv = process.argv;
 const id = argv[argv.indexOf("--session-id")+1];
 const post = obj => process.stdout.write(JSON.stringify(obj)+"\n");
 const reply = (req,data) => post({type:"response",id:req.id,success:true,data});
-const finish = (text = "ok\u2028end") => {
-  post({type:"message_end",message:{role:"assistant",content:[{type:"text",text}],stopReason:"stop"}});
+const finish = (text = "ok\u2028end",stopReason="stop") => {
+  post({type:"message_end",message:{role:"assistant",content:[{type:"text",text}],stopReason}});
   post({type:"agent_end"});
   post({type:"agent_settled"});
 };
@@ -149,6 +149,8 @@ createInterface({input:process.stdin}).on("line", line => {
     reply(req);
     if(req.message.includes("hold")) post({type:"message_start",message:{role:"assistant"}});
     else if(req.message.includes("invalid")) process.stdout.write("nope\n");
+    else if(req.message.includes("shortened")) finish("main.js:12 resets the flag","length");
+    else if(req.message.includes("cited")) finish("main.js:12 resets the flag, losing prior state.");
     else finish(req.message.includes("long") ? "long ".repeat(2000) : undefined);
   } else if(req.type==="steer"){reply(req);finish();}
   else if(req.type==="clear_queue") reply(req);
@@ -290,8 +292,9 @@ test("standalone caches its successful version probe and lists/stops only this s
   assert.equal(readFileSync(path.join(f.ctx.cwd,"version-count.txt"),"utf8"),"probe\n");
 });
 
-test("standalone auto needs an explicit startup opt-in; host manual ignores it", async t => {
+test("standalone defaults to auto; host manual overrides the standalone setting", async t => {
   replace(t,process.env,"ZERON_PI_WORKERS_MODE","auto");
+  delete process.env.ZERON_PI_WORKERS_MODE;
   const local = fixture(t);
   childFixture(t,local);
   const oldCwd = process.cwd();
@@ -304,6 +307,7 @@ test("standalone auto needs an explicit startup opt-in; host manual ignores it",
   assert.match(local.handlers.before_agent_start({systemPrompt:""}).systemPrompt,/Proactively/);
   assert.equal((await local.call("pi_spawn_agent",{role:"Planner",task:"plan",background:false})).status,"done");
 
+  process.env.ZERON_PI_WORKERS_MODE = "auto";
   const host = fixture(t);
   registerWorkers(host.pi,{mode:"manual"});
   assert.equal(host.tools.pi_spawn_agent.executionMode,"sequential");
@@ -367,4 +371,68 @@ test("malformed profiles fail closed; standalone approvals show the selected rou
   f.ctx.ui.confirm = async title => {prompt = title; return false;};
   await assert.rejects(ask(),/not approved/);
   assert.match(prompt,/local\/plan\/v1/);
+});
+
+const route = {provider:"typesafe",model:"jev-latest",shareReport:true};
+const cited = "main.js:12 resets the flag, losing prior state.";
+const classifier = {provider:route.provider,id:route.model};
+const registryFor = classify => ({
+  findOfType:(type,provider,id) => type==="classifier" && provider===route.provider && id===route.model ? classifier : undefined,
+  classify,
+});
+const decision = probability => ({stopReason:"stop", answers:{supported:{type:"bool",probability}}});
+
+test("judge only sees cited opted-in reports, never tasks, and cannot change worker success", async t => {
+  const {ctx,call} = await hosted(t);
+  const dir = process.env.PI_CODING_AGENT_DIR;
+  mkdirSync(dir);
+  const file = path.join(dir,"zeron-pi-workers.json");
+  const calls=[];
+  ctx.modelRegistry=registryFor(async (model,request,{signal})=>{
+    calls.push({model,request,signal});
+    return decision(0.05);
+  });
+  const run = (role="Reviewer",task="cited private instructions")=>call("pi_spawn_agent",{role,task,background:false});
+  assert.equal((await run()).judge,undefined);
+  writeFileSync(file,JSON.stringify({roles:{},judge:{...route,shareReport:false}}));
+  await assert.rejects(run(),/Invalid zeron-pi-workers/);
+  writeFileSync(file,JSON.stringify({roles:{},judge:route}));
+  assert.equal((await run("Worker")).judge,undefined);
+  assert.equal((await run("Explorer","unclear")).judge.verdict,"missing-evidence");
+  assert.equal((await run("Reviewer","invalid")).status,"failed");
+  assert.equal((await run("Reviewer","shortened")).judge.verdict,"withheld");
+  const answer=await run();
+  assert.equal(answer.status,"done");
+  assert.equal(answer.result,cited);
+  assert.deepEqual(answer.judge,{verdict:"review",probability:0.05});
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].request.state,{role:"Reviewer",report:cited});
+  assert.equal(calls[0].request.questions.supported.type,"bool");
+  assert.equal(calls[0].model,classifier);
+});
+
+test("judge rejects unsafe reports before any request and handles unsupported Pi",async ()=>{
+  let calls=0;
+  const registry=registryFor(()=>{calls++;});
+  for(const report of [cited+" [truncated]",cited+"x".repeat(2000),cited+" password: hidden",cited+' "api_key":"hidden"',cited+" "+String.fromCharCode(96).repeat(3)])
+    assert.equal((await judgeEvidence(registry,route,"Explorer",report)).verdict,"withheld");
+  assert.equal(calls,0);
+  assert.equal((await judgeEvidence({},route,"Explorer",cited)).verdict,"unavailable");
+  for(const [p,v] of [[1,"supported"],[0.6,"uncertain"],[0,"review"],[NaN,"unavailable"],[2,"unavailable"]])
+    assert.equal((await judgeEvidence(registryFor(()=>decision(p)),route,"Explorer",cited)).verdict,v);
+  const bad=registryFor(()=>{throw Error("private provider error");});
+  assert.deepEqual(await judgeEvidence(bad,route,"Explorer",cited),{verdict:"unavailable"});
+});
+
+test("a classifier ignoring cancellation cannot hang foreground settlement",async t=>{
+  const {ctx,call}=await hosted(t);
+  const dir=process.env.PI_CODING_AGENT_DIR;
+  mkdirSync(dir);
+  writeFileSync(path.join(dir,"zeron-pi-workers.json"),JSON.stringify({roles:{},judge:route}));
+  let signal;
+  ctx.modelRegistry=registryFor((_model,_req,options)=>{signal=options.signal;return new Promise(()=>{});});
+  const answer=await call("pi_spawn_agent",{role:"Explorer",task:"cited",background:false});
+  assert.equal(signal.aborted,true);
+  assert.equal(answer.status,"done");
+  assert.deepEqual(answer.judge,{verdict:"unavailable"});
 });

@@ -34,7 +34,7 @@ pub(super) fn auto(request: &RunRequest) -> bool {
     request
         .model_options
         .get("pi_delegation")
-        .is_some_and(|v| v == "auto")
+        .is_none_or(|v| v == "auto")
 }
 
 pub(super) fn enabled(request: &RunRequest) -> bool {
