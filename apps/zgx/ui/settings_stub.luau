@@ -115,6 +115,10 @@ local function find(list: { any }, id: string): number?
 end
 
 local answers: { [string]: (arg: any) -> any } = {
+	["chat.refresh_models"] = function(arg: any)
+		log(if arg and arg.force == true then "refresh:forced" else "refresh:cached")
+		return change(nil)
+	end,
 	["account.me"] = function()
 		return settled(table.clone(me))
 	end,

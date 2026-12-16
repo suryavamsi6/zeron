@@ -224,3 +224,13 @@ test("Antigravity's usage is the model's group's: Gemini's for Gemini, the other
 	expect(list).to_contain("Session 70% · Week 20%")
 	expect(string.find(list, "40%", 1, true)).to_be(nil)
 end)
+
+test("opening the Pi model picker refreshes the catalog without forcing a rescan", function()
+	local app = with_model("pi/openai-codex/gpt-6")
+	expect(string.find(app:state("calls"), "refresh_models:", 1, true)).to_be(nil)
+	open_panel(app)
+	expect(app:state("calls")).to_contain("refresh_models:cached")
+	expect(string.find(app:state("calls"), "refresh_models:force", 1, true)).to_be(nil)
+	expect(app:has("#model-picker-account")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
