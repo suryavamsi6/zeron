@@ -94,6 +94,7 @@ jobs:
         if: needs.scope.outputs.pi-workers == 'true'
         timeout-minutes: 5
         run: |
+          node crates/harness/src/pi/vendor-workers.mjs
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" \
             node --test crates/harness/src/pi/zeron-pi-workers/workers.test.mjs
       - uses: ./.github/actions/linux-ci

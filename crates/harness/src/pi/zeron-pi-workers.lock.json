@@ -1,0 +1,13 @@
+{
+  "repository": "https://github.com/suryavamsi6/pi-role-workers",
+  "commit": "43899e1f554c9d603eea85c9b6f1b87f12006cc8",
+  "version": "0.2.0",
+  "sha256": {
+    "workers.mjs": "36e14fcf59d5a84fd97edda5b0caed6fb0f963b5aa1ff240285ae78a426bd128",
+    "worker-reader.mjs": "ebed6c82538c47c3e9a86c3c1707524900461a1995e9167dbe189da832bb01ab",
+    "workers.test.mjs": "5becf2434d8b6392c124002b3ef386d60b7f9f4c0c07fcf9d4ab68e1bace3cc6",
+    "package.json": "0a49dda602d8d15582204ec7a8000e2e7890181a3f9a3b064d5f21dab68b7690",
+    "LICENSE": "d56e5bbcc1947e98f493ca8d14d6c601acae69edcb83f5b38f2c90fdeae0d462",
+    "THIRD_PARTY_NOTICES.md": "5b8d0587fd3c2bc150f6fd8886a46597cfc639bb52d687a92563bea211403efe"
+  }
+}
