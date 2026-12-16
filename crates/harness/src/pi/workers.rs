@@ -34,7 +34,7 @@ pub(super) fn auto(request: &RunRequest) -> bool {
     request
         .model_options
         .get("pi_delegation")
-        .is_some_and(|v| v == "auto")
+        .is_none_or(|v| v == "auto")
 }
 
 pub(super) fn enabled(request: &RunRequest) -> bool {
@@ -193,7 +193,7 @@ impl Workers {
         let task: String = string(data, "task").chars().take(8192).collect();
         let model: String = string(data, "model").chars().take(256).collect();
         let reopen = data["kind"] == "reopen";
-        if !matches!(role, "Explorer" | "Reviewer" | "Planner")
+        if !matches!(role, "Explorer" | "Reviewer" | "Planner" | "Worker")
             || self.running.len() >= 2
             || self.running.contains_key(id)
             || (!reopen && self.seen.contains(id))
@@ -403,6 +403,28 @@ mod tests {
     fn send(workers: &mut Workers, event: Value) -> Vec<AgentEvent> {
         let message = format!("{}:{}", workers.nonce, event);
         workers.receive(&message)
+    }
+
+    #[tokio::test]
+    async fn worker_card_shows_selected_model_and_rejects_unknown_roles() {
+        let mut w = attach().await;
+        assert!(send(&mut w, json!({"kind":"start","id":A,"role":"Unknown"})).is_empty());
+        assert!(!w.active());
+        let events = send(
+            &mut w,
+            json!({"kind":"start","id":A,"role":"Worker","task":"Propose a patch","model":"probe/custom"}),
+        );
+        assert!(matches!(events.as_slice(), [
+            AgentEvent::ToolCall {id, call},
+            AgentEvent::ToolResult {is_error:false,..},
+            AgentEvent::Subagent {parent_tool_use_id,..}
+        ] if id==A && parent_tool_use_id==A && call.is_subagent_spawn() && call.subagent_model()==Some("probe/custom")
+            && matches!(call, ToolCall::Unknown { input:Some(input), .. } if input["subagent_type"]=="Worker")));
+        assert!(w.turn.native_child(|id| id == A).is_some());
+        let done = send(&mut w, json!({"kind":"finish","id":A,"status":"done"}));
+        assert!(matches!(done.as_slice(), [AgentEvent::Subagent {event,..}]
+            if matches!(event.as_ref(), AgentEvent::Done {status:DoneStatus::Completed,..})));
+        assert!(w.turn.native_child(|id| id == A).is_none());
     }
 
     #[tokio::test]

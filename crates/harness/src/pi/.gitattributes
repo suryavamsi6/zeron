@@ -1,0 +1,4 @@
+zeron-pi-workers/*.mjs text eol=lf
+zeron-pi-workers/package.json text eol=lf
+zeron-pi-workers/LICENSE text eol=lf
+zeron-pi-workers/THIRD_PARTY_NOTICES.md text eol=lf

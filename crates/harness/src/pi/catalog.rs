@@ -106,7 +106,7 @@ pub(super) fn options(data: &Value) -> Vec<ModelOption> {
     choices.push(ModelOption {
         id: "pi_delegation".into(),
         label: "Delegation".into(),
-        default_choice: "manual".into(),
+        default_choice: "auto".into(),
         choices: vec![
             ModelOptionChoice {
                 id: "manual".into(),

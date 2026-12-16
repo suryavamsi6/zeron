@@ -1,9 +1,11 @@
 {
-  "name": "zeron-pi-workers",
-  "version": "0.1.0",
+  "name": "pi-role-workers",
+  "version": "0.2.0",
   "description": "Read-only Pi worker roles with an optional native Zeron lifecycle bridge",
   "type": "module",
   "private": true,
+  "license": "MIT",
+  "repository": "github:suryavamsi6/pi-role-workers",
   "keywords": ["pi-package"],
   "files": ["workers.mjs", "worker-reader.mjs", "workers.test.mjs"],
   "scripts": { "test": "node --test workers.test.mjs" },

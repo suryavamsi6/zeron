@@ -21,10 +21,12 @@ const reply = (res, content) => {
 const server = createServer(async (req, res) => {
   let data = '';
   for await (const chunk of req) data += chunk;
-  const { messages, tools } = JSON.parse(data);
+  const { messages, tools, model } = JSON.parse(data);
   const names = tools.map(t => t.function.name).sort();
   const user = messages.findLast(m => m.role === 'user');
   const prompt = JSON.stringify(user.content);
+  // Check the actual provider request, including live steering and saved-session resume.
+  assert.equal(model, /beta-assignment|steer-beta|continue-beta/.test(prompt) ? 'mock-review' : 'mock');
   const results = messages.slice(messages.lastIndexOf(user) + 1).filter(m => m.role === 'tool');
   const id = index => JSON.parse(results[index].content).id;
   const spawn = (role,task) => reply(res, ['pi_spawn_agent', {role,task,background:true}]);
@@ -98,7 +100,10 @@ const server = createServer(async (req, res) => {
 server.listen(0,'127.0.0.1',() => {
   writeFileSync('agent/models.json', JSON.stringify({providers:{'worker-probe':{
     baseUrl:'http://127.0.0.1:' + server.address().port + '/v1',
-    api:'openai-completions', apiKey:'local', models:[{id:'mock'}],
+    api:'openai-completions', apiKey:'local', models:[{id:'mock'},{id:'mock-review'}],
   }}}));
+  writeFileSync('agent/zeron-pi-workers.json', JSON.stringify({
+    roles: {Reviewer: {provider: 'worker-probe', model: 'mock-review'}},
+  }));
   console.log('ready');
 });

@@ -440,9 +440,9 @@ async fn real_pi_workers_enforce_mode_capacity_and_independent_lifetimes() {
             req.model_options
                 .insert("pi_workers_enabled".into(), "on".into());
         }
-        if matches!(mode, "auto" | "resume" | "background") {
+        if mode == "manual" {
             req.model_options
-                .insert("pi_delegation".into(), "auto".into());
+                .insert("pi_delegation".into(), "manual".into());
         }
         req.model_options
             .insert("pi_workers_chat".into(), "workers-live".into());
@@ -545,6 +545,16 @@ async fn real_pi_workers_enforce_mode_capacity_and_independent_lifetimes() {
             continue;
         }
         assert_eq!(workers.len(), 2, "{events:?}");
+        let models: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolCall { call, .. } if call.is_subagent_spawn() => {
+                    call.subagent_model()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(models, ["worker-probe/mock", "worker-probe/mock-review"]);
         assert_ne!(workers[0], workers[1]);
         reviewer = Some(workers[1].to_owned());
         for (owner, status) in workers
