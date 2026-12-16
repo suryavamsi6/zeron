@@ -1,9 +1,9 @@
 # Zeron Pi Workers
 
-A local Pi package with three read-only roles. Zeron embeds the same source,
+A local Pi package with four read-only roles. Zeron embeds the same source,
 so **do not install it separately to use it in Zeron**. No cloud service or
 additional npm dependency is required. Workers do make additional provider
-requests using the parent's selected Pi model and effective thinking level.
+requests using your Pi providers.
 
 ## Try it in standalone Pi
 
@@ -49,6 +49,36 @@ background result arrives as a follow-up, not a copy
 of the worker's intermediate tool logs. A refusal is a refusal, not a fallback
 to an unrestricted subprocess.
 
+## Choose models by role (standalone and Zeron)
+
+Create `~/.pi/agent/zeron-pi-workers.json` (Windows:
+`%USERPROFILE%\.pi\agent\zeron-pi-workers.json`), or use the directory selected by
+`PI_CODING_AGENT_DIR` if set. Use an absolute profile path, not a project path.
+Replace these examples with exact provider and model IDs from Pi:
+
+```json
+{
+  "roles": {
+    "Explorer": {"provider": "local", "model": "fast"},
+    "Reviewer": {"provider": "openrouter", "model": "vendor/model-id"}
+  }
+}
+```
+
+The file is optional. Missing roles inherit the parent's model; remove a role
+to reset it. Names are case sensitive: Explorer, Reviewer, Planner, Worker.
+Only `provider` and `model` are accepted, never keys, URLs or permissions.
+The same model inherits the parent's supported thinking level; a different
+model uses Pi's own effort selection. Settings are read for each new launch
+and resume. A saved worker can resume only on its original provider and model.
+Malformed settings block launches. An unavailable model fails rather than
+silently switching. Workers run without third-party extensions, so a model
+available only through an extension may not work.
+
+Choosing a different provider sends that worker's task and any project
+content it reads to that provider and can incur separate charges. Manual
+approval shows the route; Auto uses these settings without asking each time.
+
 ## In Zeron
 
 Under **Settings → Providers → Pi → Native subagents**, enable native workers.
@@ -64,6 +94,7 @@ switch.
 | --- | --- |
 | Explorer | Locate files, trace behavior, cite evidence |
 | Reviewer | Find regressions, missing tests and actionable defects |
+| Worker | Draft a patch or snippet and tests for the parent; never applies or runs them |
 | Planner | Outline an implementation, its risks and the tests to run |
 
 Open each worker from **Subagents** for its own transcript. Live Stop and

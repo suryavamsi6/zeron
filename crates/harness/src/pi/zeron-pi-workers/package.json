@@ -1,6 +1,6 @@
 {
   "name": "zeron-pi-workers",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read-only Pi worker roles with an optional native Zeron lifecycle bridge",
   "type": "module",
   "private": true,

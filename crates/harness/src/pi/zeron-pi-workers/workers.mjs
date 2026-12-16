@@ -1,7 +1,8 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, openSync, closeSync, readSync, readdirSync } from "node:fs";
+import { readFileSync, existsSync, lstatSync, mkdirSync, realpathSync, openSync, closeSync, readSync, readdirSync } from "node:fs";
 import { createConnection } from "node:net";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,8 +20,38 @@ const THINKING_LEVELS = new Set(["off","minimal","low","medium","high","xhigh","
 const ROLES = {
   Explorer: "Locate the relevant code and trace how it works. Cite concrete file paths and line numbers. Flag uncertainty.",
   Reviewer: "Review the requested change for correctness, regressions and missing tests. Prioritize actionable findings with file and line evidence. If none, say so.",
+  Worker: "Draft a concrete, narrowly scoped patch or code snippet with target paths and tests for the parent to run. This is a proposal only. Never claim changes were applied or tests ran.",
   Planner: "Read the relevant implementation. Propose a small ordered implementation and validation plan, including risks and dependencies.",
 };
+// Only the user's Pi profile chooses models. Never resolve relative to the
+// checkout or accept routes from tool arguments, model output or session data.
+function roleModel(role) {
+  const profile = process.env.PI_CODING_AGENT_DIR || "~/.pi/agent";
+  const dir = /^~[\\/]/.test(profile) ? path.join(homedir(), profile.slice(2)) : profile;
+  if (!path.isAbsolute(dir)) throw Error("Use an absolute PI_CODING_AGENT_DIR for worker settings");
+  const file = path.join(dir, "zeron-pi-workers.json");
+  let info;
+  try { info = lstatSync(file); }
+  catch (error) {
+    if (error.code === "ENOENT") return;
+    throw Error("Cannot access zeron-pi-workers.json in the Pi agent directory");
+  }
+  const invalid = () => Error('Invalid zeron-pi-workers.json: expected {"roles":{"Reviewer":{"provider":"provider-id","model":"model-id"}}} with exact role names');
+  if (!info.isFile() || info.size > 16384) throw invalid();
+  let settings;
+  try { settings = JSON.parse(readFileSync(file, "utf8")); }
+  catch { throw invalid(); }
+  const record = value => !!value && typeof value === "object" && !Array.isArray(value);
+  const validId = id => typeof id === "string" && id.length > 0 && id.length <= 256 &&
+    !/^-/.test(id) && !/[\s\x00-\x1f\x7f]/u.test(id);
+  if (!record(settings) || Object.keys(settings).length !== 1 || !record(settings.roles)) throw invalid();
+  for (const [name,route] of Object.entries(settings.roles)) {
+    if (!Object.hasOwn(ROLES,name) || !record(route) || Object.keys(route).length !== 2 ||
+        !validId(route.provider) || !validId(route.model)) throw invalid();
+  }
+  return settings.roles[role];
+}
+
 const ID = /^pi_worker_[\da-f]{32}$/;
 const textArg = { type: "string", minLength: 1, maxLength: 8000 };
 const idArg = { type: "string", pattern: ID.source };
@@ -164,7 +195,8 @@ function launchWorker(job, options, emit, done) {
     pending.clear();
     if (child.exitCode == null && !child.signalCode) child.kill("SIGKILL");
     const reply = lastMessage?.content?.filter(c => c.type === "text").map(c => c.text).join("\n").trim() || "";
-    done(status, error, reply.length > MAX_RESULT ? reply.slice(0, MAX_RESULT) + " [truncated]" : reply);
+    const summary = job.role === "Worker" && status === "done" ? "Proposal only (not applied or tested): " + reply : reply;
+    done(status, error, summary.length > MAX_RESULT ? summary.slice(0, MAX_RESULT) + " [truncated]" : summary);
   }
   job.stop = () => {
     if (job.stopping || settled) return;
@@ -189,7 +221,7 @@ function launchWorker(job, options, emit, done) {
     send({type:"steer", id, message:"Additional instruction:\n" + text});
   });
   const lost = () => finish(job.stopping ? "interrupted" : "failed",
-    job.stopping ? undefined : "Pi worker exited unexpectedly; check that its model is available without extensions");
+    job.stopping ? undefined : job.role + " exited unexpectedly; check that " + job.provider + "/" + job.model + " is available without extensions");
   child.on("error", lost);
   child.on("close", lost);
   child.stdin.on("error", lost);
@@ -207,7 +239,7 @@ function launchWorker(job, options, emit, done) {
       else if (id === "state" && !ready) {
         if (data?.model?.id !== job.model || data?.model?.provider !== job.provider ||
             data?.sessionId !== job.id || (sessionFile && data?.sessionFile !== sessionFile))
-          return finish("failed", "Pi worker model or session mismatch; no fallback was used");
+          return finish("failed", job.role + " model or session mismatch for " + job.provider + "/" + job.model + "; no fallback was used");
         if (job.thinking && data.thinkingLevel !== job.thinking)
           return finish("failed", "Pi worker could not use the parent's thinking level; no fallback was used");
         ready = true;
@@ -329,7 +361,7 @@ export function registerWorkers(pi, config) {
       }
       const key = scope(ctx,config);
       const lines = Array.from(jobs.values()).filter(job => job.scope === key).reverse().map(job =>
-        job.role + " · " + job.status + " · " + job.id);
+        job.role + " · " + job.provider + "/" + job.model + " · " + job.status + " · " + job.id);
       ctx.ui.notify(lines.length ? lines.join("\n") : "No Pi workers in this session.", "info");
     },
   });
@@ -339,9 +371,9 @@ export function registerWorkers(pi, config) {
       ? "Proactively use independent workers when broad investigation or independent review benefits from parallelism. Skip trivial fixes, serial work and redundant checks. Respect instructions not to delegate."
       : "Only delegate when the user asks. The person must confirm each launch or resume.";
     return {systemPrompt:event.systemPrompt + "\n\nNative Pi delegation: " + policy +
-      " Up to two read-only workers share your model, each with separate context and model usage." +
+      " Up to two read-only workers use your model unless the user configured a role override, each with separate context and model usage." +
       " Prefer pi_spawn_agent over side chats for these roles. Use a precise, self-contained task; no chat history is copied." +
-      " Explorer traces code, Reviewer looks for defects, Planner designs changes. Work in parallel; don't poll." +
+      " Explorer traces code, Reviewer looks for defects, Planner designs changes, Worker proposes a patch and tests without applying or running them. Work in parallel; don't poll." +
       " Workers can only read project files, not run git or shell commands. Include the specific file paths and relevant diff in the assignment." +
       " Available project readers: " + allowedReaders(pi.getActiveTools()).join(", ") + "." +
       " Background results arrive automatically; join both dependent results with one pi_wait_agent call (ids)." +
@@ -349,7 +381,7 @@ export function registerWorkers(pi, config) {
   });
 
   async function start(ctx, {role,task,background = true}, signal, prior) {
-    if (!Object.hasOwn(ROLES, role) || !isText(task)) throw Error("Choose Explorer, Reviewer or Planner, and supply a task");
+    if (!Object.hasOwn(ROLES, role) || !isText(task)) throw Error("Choose Explorer, Reviewer, Planner or Worker, and supply a task");
     if (closed || !session || config && !socket?.writable) throw Error("Pi worker bridge unavailable");
     if (pending + active().length >= MAX_WORKERS) throw Error("Two Pi workers are already active; wait for one to finish");
     if (runs + pending >= MAX_RUNS) throw Error("Pi worker launch budget reached; start a new session");
@@ -359,12 +391,15 @@ export function registerWorkers(pi, config) {
     try {
       const key = scope(ctx, config);
       const cwd = realpathSync(ctx.cwd);
-      const {provider,id:model} = ctx.model ?? {};
-      const thinking = THINKING_LEVELS.has(ctx.thinkingLevel) ? ctx.thinkingLevel : undefined;
+      const override = roleModel(role);
+      const {provider,model} = override ?? {provider:ctx.model?.provider, model:ctx.model?.id};
+      // A different model may not support the parent's reasoning levels.
+      const sameModel = provider === ctx.model?.provider && model === ctx.model?.id;
+      const thinking = sameModel && THINKING_LEVELS.has(ctx.thinkingLevel) ? ctx.thinkingLevel : undefined;
       if (!provider || !model || provider.startsWith("-") || model.startsWith("-"))
         throw Error("Select a Pi model before delegating");
       if (prior && (prior.provider !== provider || prior.model !== model || prior.cwd !== cwd))
-        throw Error("Resume the worker in its original project and model");
+        throw Error("Resume the worker in its original project and model; restore the original role settings or start a new worker");
       if ((!automatic || prior?.cancelledByUser) &&
           (!ctx.hasUI || !await ctx.ui.confirm((prior ? "Resume " : "Start ") + role + " on " + provider + "/" + model + "?",
             "Read-only Pi worker. Uses additional model requests.\n\n" + task, {signal})))
@@ -486,7 +521,7 @@ export function registerWorkers(pi, config) {
     parameters:{type:"object", properties, required, additionalProperties:false},
     execute:(_callId, args, signal, _update, ctx) => execute(args, ctx, signal),
   });
-  register("pi_spawn_agent", "Start a read-only Explorer (trace code), Reviewer (independent review), or Planner (design). Background by default, or background=false to wait.",
+  register("pi_spawn_agent", "Start a read-only Explorer (trace code), Reviewer (independent review), Planner (design), or Worker (proposal only: draft a patch and tests). Background by default, or background=false to wait.",
     {role:{type:"string",enum:Object.keys(ROLES)},task:textArg,background:{type:"boolean"}},
     ["role","task"], (args,ctx,signal) => start(ctx,args,signal),
     // Manual launches stay serialized to avoid overlapping confirmation dialogs.

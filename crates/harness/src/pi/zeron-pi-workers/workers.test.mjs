@@ -21,6 +21,7 @@ function replace(t, obj, key, value) {
 }
 function fixture(t, entries = []) {
   const cwd = temp(t);
+  replace(t,process.env,"PI_CODING_AGENT_DIR",path.join(cwd,"agent"));
   const handlers = {}, tools = {}, commands = {}, notices = [], reports = [];
   const ctx = {
     cwd, model:{provider:"local",id:"test"}, hasUI:true,
@@ -140,7 +141,9 @@ createInterface({input:process.stdin}).on("line", line => {
   if(req.type==="get_state") {
     const thinking = argv.indexOf("--thinking");
     const thinkingLevel = thinking < 0 || argv[thinking+1] === "max" ? "off" : argv[thinking+1];
-    return reply(req,{sessionId:id,model:{provider:"local",id:"test"},thinkingLevel});
+    const provider = argv[argv.indexOf("--provider")+1];
+    const model = argv[argv.indexOf("--model")+1];
+    return reply(req,{sessionId:id,model:{provider,id:model === "unavailable" ? "test" : model},thinkingLevel});
   }
   if(req.type==="prompt"){
     reply(req);
@@ -318,4 +321,50 @@ test("same-model effort is passed through and checked before dispatch", async t 
   assert.equal(b.status,"failed");
   assert.match(b.result,/thinking level; no fallback/);
   assert.equal(notices.filter(e => e.id===b.id && e.kind==="frame").length,0);
+});
+
+test("profile routes are exact, inherited for unset roles and pinned on resume", async t => {
+  const {ctx,call,notices,entries} = await hosted(t);
+  const dir = process.env.PI_CODING_AGENT_DIR;
+  mkdirSync(dir);
+  const file = path.join(dir,"zeron-pi-workers.json");
+  const route = {provider:"other",model:"vendor/review"};
+  writeFileSync(file,JSON.stringify({roles:{Reviewer:route}}));
+  ctx.thinkingLevel = "max"; // unavailable on the override, not forwarded
+  const a = await call("pi_spawn_agent",{role:"Reviewer",task:"review",background:false});
+  assert.equal(a.status,"done");
+  assert.equal(notices.find(n=>n.id===a.id && n.kind==="start").model,"other/vendor/review");
+  assert.equal(entries.at(-1).data.model,route.model);
+  ctx.thinkingLevel = "low";
+  const b = await call("pi_spawn_agent",{role:"Worker",task:"draft",background:false});
+  assert.equal(b.status,"done");
+  assert.match(b.result,/not applied or tested/);
+  assert.equal(notices.find(n=>n.id===b.id && n.kind==="start").model,"local/test");
+  writeFileSync(file,JSON.stringify({roles:{Reviewer:{provider:"other",model:"unavailable"}}}));
+  await assert.rejects(call("pi_send_input",{id:a.id,text:"more"}),/original project and model/);
+  const c = await call("pi_spawn_agent",{role:"Reviewer",task:"review",background:false});
+  assert.equal(c.status,"failed");
+  assert.match(c.result,/other\/unavailable.*no fallback/);
+});
+
+test("malformed profiles fail closed; standalone approvals show the selected route", async t => {
+  const f = fixture(t);
+  replace(t,process.env,"ZERON_PI_WORKERS_MODE","manual");
+  extension(f.pi);
+  f.handlers.session_start({},f.ctx);
+  mkdirSync(process.env.PI_CODING_AGENT_DIR);
+  const file = path.join(process.env.PI_CODING_AGENT_DIR,"zeron-pi-workers.json");
+  const ask = () => f.call("pi_spawn_agent",{role:"Planner",task:"design"});
+  const route = {provider:"local",model:"plan/v1"};
+  for (const bad of ["{", "null", '{"roles":[]}', JSON.stringify({roles:{Other:route}}),
+    JSON.stringify({roles:{Planner:{...route,mode:"auto"}}}),
+    JSON.stringify({roles:{Planner:{...route,model:"--tools"}}})]) {
+    writeFileSync(file,bad);
+    await assert.rejects(ask(),/Invalid zeron-pi-workers/);
+  }
+  writeFileSync(file,JSON.stringify({roles:{Planner:route}}));
+  let prompt;
+  f.ctx.ui.confirm = async title => {prompt = title; return false;};
+  await assert.rejects(ask(),/not approved/);
+  assert.match(prompt,/local\/plan\/v1/);
 });
