@@ -1,0 +1,14 @@
+name: Windows Pi test installer
+on:
+  push:
+    branches: [scout/windows-pi-241-eef586e]
+    paths: [.github/workflows/scout-windows-pi.yml]
+permissions:
+  contents: read
+jobs:
+  windows:
+    uses: ./.github/workflows/zgx-build.yml
+    with:
+      version: '0.3.32'
+      platforms: windows
+      windows-feed: https://github.com/suryavamsi6/zeron/releases/latest/download
