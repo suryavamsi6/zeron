@@ -1,0 +1,14 @@
+name: Windows installer with Pi and desktop backports
+on:
+  push:
+    branches: [scout/windows-backports-89c00c7]
+    paths: [.github/workflows/scout-windows-backports.yml]
+permissions:
+  contents: read
+jobs:
+  windows:
+    uses: ./.github/workflows/zgx-build.yml
+    with:
+      version: '0.3.32'
+      platforms: windows
+      windows-feed: https://github.com/suryavamsi6/zeron/releases/latest/download
