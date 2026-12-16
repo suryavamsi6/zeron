@@ -18,3 +18,43 @@ async fn mcp_injection_pi_discovers_calls_cancels_and_reaps() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+#[ignore = "requires Pi 1.10; set PI_CODING_AGENT_PACKAGE to its installed package directory"]
+async fn real_pi_mcp_instructions_images_and_refusals() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        tokio::process::Command::new("node")
+            .arg(root.join("tests/fixtures/pi-mcp-live-test.mjs"))
+            .arg(root.join("src/pi/mcp.mjs"))
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("real Pi MCP probe must settle and close its peers")
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn pi_mcp_structured_results_and_explicit_discovery() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio::process::Command::new("node")
+            .arg(root.join("tests/fixtures/pi-mcp-structured.mjs"))
+            .arg(root.join("src/pi/mcp.mjs"))
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("Pi MCP structured probe must settle")
+    .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}

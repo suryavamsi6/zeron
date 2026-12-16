@@ -1052,6 +1052,12 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         });
     });
     let c = chats.clone();
+    host.async_action("chat.refresh_models", move |arg| {
+        let c = c.clone();
+        let force = matches!(arg.field("force"), Some(Value::Bool(true)));
+        async move { c.refresh_models(force).await.map(|_| Value::Nil) }
+    });
+    let c = chats.clone();
     host.action("chat.catalog_on", move |arg| {
         let device = arg.field("device").map(crate::auth::text).unwrap_or_default();
         c.catalog_on(&device);
@@ -1669,9 +1675,28 @@ impl Chats {
         self.load_catalog_on(rpc, turn, force).await;
     }
 
-    async fn load_catalog_on(self: &Rc<Self>, rpc: Rpc, turn: u64, force: bool) {
+    // Use the same generation and per-harness revision guards as startup. An open
+    // picker must not supersede a running refresh or an account switch.
+    async fn refresh_models(self: &Rc<Self>, force: bool) -> Result<(), String> {
+        if !force && self.catalog_state.get() == CatalogState::Loading {
+            return Ok(());
+        }
+        let rpc = self.rpc.borrow().clone().filter(|r| !r.is_closed())
+            .ok_or_else(|| "engine unavailable".to_owned())?;
+        if force {
+            self.reload_remote_with_force(true);
+        }
+        let turn = self.advance_catalog_turn();
+        if self.load_catalog_on(rpc, turn, force).await {
+            Ok(())
+        } else {
+            Err("model refresh failed or superseded".into())
+        }
+    }
+
+    async fn load_catalog_on(self: &Rc<Self>, rpc: Rpc, turn: u64, force: bool) -> bool {
         if self.catalog_turn.get() != turn || rpc.is_closed() {
-            return;
+            return false;
         }
         self.catalog_state.set(CatalogState::Loading);
         let mock = std::env::var("ZERON_ZGX_MOCK").is_ok_and(|v| v == "1");
@@ -1697,11 +1722,11 @@ impl Chats {
                 if self.catalog_turn.get() == turn {
                     self.catalog_state.set(CatalogState::Looking);
                 }
-                return;
+                return false;
             }
         };
         if self.catalog_turn.get() != turn || rpc.is_closed() {
-            return;
+            return false;
         }
         let (harnesses, ids, preserved_ids, inconclusive_retry_ms) = {
             let previous_harnesses = self.harnesses.borrow();
@@ -1738,9 +1763,14 @@ impl Chats {
         if probe_ids.is_empty() {
             self.catalog_state.set(CatalogState::Ready);
             self.publish_catalog();
-            return;
+            return true;
         }
+        // A manual refresh reports success only after every local probe settles.
+        // Dropping a sender on disconnect or a superseded turn fails the request.
+        let mut completions = Vec::with_capacity(probe_ids.len());
         for (id, rev) in probe_ids {
+            let (done, result) = tokio::sync::oneshot::channel();
+            completions.push(result);
             let (me, rpc, left) = (self.clone(), rpc.clone(), left.clone());
             engine::get().spawn(async move {
                 let fetched = fetch_models_with_retry(
@@ -1763,7 +1793,8 @@ impl Chats {
                 if me.catalog_turn.get() != turn || rpc.is_closed() {
                     return;
                 }
-                if me.apply_catalog_probe_models(&id, rev, fetched, force) == Some(false) {
+                let applied = me.apply_catalog_probe_models(&id, rev, fetched, force);
+                if applied == Some(false) {
                     eprintln!("zeron-zgx: chat: {id}'s models didn't list after retries");
                     if me.needs_missing_recovery(&id, rev) {
                         me.schedule_missing_retry(rpc, turn, vec![(id, rev)]);
@@ -1774,8 +1805,14 @@ impl Chats {
                     me.catalog_state.set(CatalogState::Ready);
                 }
                 me.publish_catalog();
+                let _ = done.send(applied == Some(true));
             });
         }
+        let mut complete = true;
+        for result in completions {
+            complete &= result.await.unwrap_or(false);
+        }
+        complete && self.catalog_turn.get() == turn && !rpc.is_closed()
     }
 
     fn schedule_harness_retry(
@@ -2163,12 +2200,16 @@ impl Chats {
     }
 
     fn reload_remote(self: &Rc<Self>) {
+        self.reload_remote_with_force(false);
+    }
+
+    fn reload_remote_with_force(self: &Rc<Self>, force: bool) {
         let Some(device) = self.remote.borrow().as_ref().map(|r| r.device.clone()) else { return };
         let turn = self.remote_turn.get() + 1;
         self.remote_turn.set(turn);
         let me = self.clone();
         let look = device.clone();
-        engine::get().spawn(async move { me.load_remote(look, turn).await });
+        engine::get().spawn(async move { me.load_remote(look, turn, force).await });
         let me = self.clone();
         engine::get().spawn(async move {
             zgx::timer::sleep(SETTLE_AFTER).await;
@@ -2280,12 +2321,12 @@ impl Chats {
         }
     }
 
-    async fn load_remote(self: &Rc<Self>, device: String, turn: u64) {
+    async fn load_remote(self: &Rc<Self>, device: String, turn: u64, force: bool) {
         let generation = self.remote_generation(&device);
         let mut tries = 0;
         let list = loop {
             let list = engine::get()
-                .call("ListHarnesses", json!({ "targetDeviceId": device, "includeRegistry": true }))
+                .call("ListHarnesses", json!({ "targetDeviceId": device, "includeRegistry": true, "refresh": force }))
                 .await;
             if !self.on_remote_generation(&device, turn, generation) {
                 return;
@@ -2368,7 +2409,7 @@ impl Chats {
                         break None;
                     }
                     let list = engine::get()
-                        .call("ListModels", json!({ "harness": id, "targetDeviceId": device }))
+                        .call("ListModels", json!({ "harness": id, "targetDeviceId": device, "force": force }))
                         .await;
                     if !me.remote_probe_current(&device, turn, generation, &id, rev) {
                         superseded = true;
@@ -8373,6 +8414,18 @@ mod tests {
         assert!(chats.picks_from("codex"));
         assert!(chats.picks_from("antigravity"), "listed, no models yet");
         assert!(!chats.picks_from("hermes"), "not installed or turned off");
+    }
+
+    #[test]
+    fn model_refresh_coalesces_picker_opens_but_reports_offline_for_explicit_requests() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let chats = Rc::new(Chats::default());
+        chats.catalog_state.set(CatalogState::Loading);
+        let turn = chats.advance_catalog_turn();
+        assert!(rt.block_on(chats.refresh_models(false)).is_ok());
+        assert_eq!(chats.catalog_turn.get(), turn);
+        assert!(rt.block_on(chats.refresh_models(true)).is_err());
+        assert_eq!(chats.catalog_turn.get(), turn);
     }
 
     #[test]
