@@ -379,16 +379,22 @@ async fn steering_mode_is_selected_only_while_unconfigured() {
 async fn discovers_model_specific_thinking_and_extension_commands() {
     let h = harness();
     let models = h.models().await.unwrap();
-    assert_eq!(models[0].id, "mock/mock");
+    assert_eq!(models.len(), 3);
+    assert_eq!(models[0].id, "default");
+    assert!(models[0].default);
+    assert_eq!(models[0].description.as_deref(), Some("mock/mock"));
+    assert!(models[0].reasoning_levels.is_empty());
+    assert_eq!(models[1].id, "mock/mock");
+    assert!(!models[1].default);
     assert_eq!(
-        models[0].reasoning_levels,
+        models[1].reasoning_levels,
         vec![
             zeron_proto::ReasoningLevel::Low,
             zeron_proto::ReasoningLevel::Medium,
             zeron_proto::ReasoningLevel::High
         ]
     );
-    assert_eq!(models[0].options[0].id, "pi_thinking");
+    assert_eq!(models[1].options[0].id, "pi_thinking");
     let dir = tempfile::tempdir().unwrap();
     let commands = h.commands_for(dir.path()).await.unwrap();
     for expected in ["noop", "skill:probe", "compact", "session"] {
@@ -397,6 +403,63 @@ async fn discovers_model_specific_thinking_and_extension_commands() {
     let skills = h.skills(dir.path()).await.unwrap().unwrap();
     assert!(skills.iter().any(|s| s.name == "probe"));
 }
+#[tokio::test]
+async fn pi_default_follows_settings_and_explicit_models_stay_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = dir.path().join("agent");
+    std::fs::create_dir(&agent).unwrap();
+    let h = harness()
+        .with_agent_dir(&agent)
+        .with_session_store(dir.path().join("index"));
+    let settings = agent.join("settings.json");
+    let write_settings = |model: &str| {
+        std::fs::write(
+            &settings,
+            serde_json::json!({
+                "defaultProvider": "mock",
+                "defaultModel": model,
+                "defaultThinkingLevel": "low",
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_settings("mock");
+    assert_eq!(
+        h.models().await.unwrap()[0].description.as_deref(),
+        Some("mock/mock")
+    );
+    write_settings("mock-2");
+    assert_eq!(
+        h.models().await.unwrap()[0].description.as_deref(),
+        Some("mock/mock-2")
+    );
+    assert!(h.fallback_models()[0].default);
+
+    for (selected, expected) in [("default", "mock-2/low"), ("mock/mock", "mock/low")] {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut req = request(cwd.path(), "which-model");
+        req.model = Some(selected.into());
+        let (c, tx, _) = controls();
+        drop(tx);
+        let events: Vec<_> = tokio::time::timeout(
+            Duration::from_secs(5),
+            h.run(req, c).await.unwrap().map(Result::unwrap).collect(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TextDelta { text } if text == expected)),
+            "{selected}: {events:?}"
+        );
+    }
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
+    assert_eq!(saved["defaultModel"], "mock-2");
+}
+
 #[tokio::test]
 async fn rpc_control_commands_finish_without_waiting_for_agent_settled() {
     for command in [

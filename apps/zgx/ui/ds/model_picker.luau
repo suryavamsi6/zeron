@@ -23,6 +23,7 @@ export type Model = {
 	label: string,
 	harness: string,
 	provider: Provider?,
+	description: string?,
 	efforts: { EffortSlider.Level }?,
 	effort: string?,
 	fast: boolean?,
@@ -326,7 +327,7 @@ return ui.component(function(props: Props): Node
 				mark = if agent then agent.mark else nil,
 				svg = if agent then agent.icon else nil,
 				svg_seed = m.harness,
-				hint = if m.provider then m.provider.name else nil,
+				hint = m.description or (if m.provider then m.provider.name else nil),
 				hint_when_found = nil,
 			})
 		end
@@ -850,9 +851,20 @@ return ui.component(function(props: Props): Node
 		end,
 		keep_open = true,
 		on_choose = function(v: string)
-			props.model:set(v)
-			expanded:set(false)
-			tab:set(nil)
+			ui.batch(function()
+				if v == "pi/default" then
+					-- Pi owns the default effort; don't carry one over from a pinned model.
+					props.effort:set(nil)
+					if props.options then
+						local next = table.clone(props.options:peek())
+						next.pi_thinking = nil
+						props.options:set(next)
+					end
+				end
+				props.model:set(v)
+				expanded:set(false)
+				tab:set(nil)
+			end)
 		end,
 		on_escape = function(): boolean
 			if expanded:peek() then

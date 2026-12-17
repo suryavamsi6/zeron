@@ -69,8 +69,20 @@ fn main() {
     let compacting = Arc::new(AtomicBool::new(false));
     let stranded = Arc::new(AtomicBool::new(false));
     let mut dialog = None;
-    let mut model = "mock".to_string();
-    let mut thinking = "medium".to_string();
+    let settings = std::env::var_os("PI_CODING_AGENT_DIR")
+        .and_then(|dir| {
+            std::fs::read_to_string(std::path::Path::new(&dir).join("settings.json")).ok()
+        })
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_default();
+    let mut model = settings["defaultModel"]
+        .as_str()
+        .unwrap_or("mock")
+        .to_string();
+    let mut thinking = settings["defaultThinkingLevel"]
+        .as_str()
+        .unwrap_or("medium")
+        .to_string();
     for line in std::io::stdin().lock().lines() {
         let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match v["type"].as_str().unwrap_or("") {

@@ -378,7 +378,7 @@ async fn real_pi_workers_enforce_mode_capacity_and_independent_lifetimes() {
     std::fs::write(cwd.join("fixture.txt"), "child-only-file-content").unwrap();
     std::fs::write(
         agent.join("settings.json"),
-        r#"{"retry":{"enabled":false}}"#,
+        r#"{"defaultProvider":"worker-probe","defaultModel":"mock","retry":{"enabled":false}}"#,
     )
     .unwrap();
     let mut server = tokio::process::Command::new("node")
@@ -403,6 +403,11 @@ async fn real_pi_workers_enforce_mode_capacity_and_independent_lifetimes() {
     let harness = PiHarness::new()
         .with_agent_dir(agent)
         .with_session_store(cwd.join("index"));
+    let models = harness.models().await.unwrap();
+    assert_eq!(models[0].id, "default");
+    assert!(models[0].default);
+    assert_eq!(models[0].description.as_deref(), Some("worker-probe/mock"));
+    assert!(models.iter().any(|model| model.id == "worker-probe/mock"));
     let mut resume = None;
     let mut reviewer = None;
     for (mode, expected) in [
@@ -432,7 +437,8 @@ async fn real_pi_workers_enforce_mode_capacity_and_independent_lifetimes() {
             turn: Default::default(),
         };
         let mut req: RunRequest = serde_json::from_value(serde_json::json!({
-            "prompt": format!("probe-{mode}"), "cwd": cwd, "model":"worker-probe/mock",
+            "prompt": format!("probe-{mode}"), "cwd": cwd,
+            "model": if mode == "off" { "default" } else { "worker-probe/mock" },
             "sandbox":"workspace-write", "autoApprove":true,
         }))
         .unwrap();

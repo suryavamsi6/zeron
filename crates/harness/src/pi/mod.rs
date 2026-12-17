@@ -414,15 +414,7 @@ impl Harness for PiHarness {
         Ok(Some(skills))
     }
     fn fallback_models(&self) -> Vec<Model> {
-        vec![Model {
-            default: false,
-            id: "default".into(),
-            label: "Pi default".into(),
-            provider: None,
-            description: Some("Model configured in Pi".into()),
-            reasoning_levels: vec![],
-            options: catalog::options(&Value::Null),
-        }]
+        vec![catalog::default_model(&Value::Null)]
     }
     async fn run(
         &self,
