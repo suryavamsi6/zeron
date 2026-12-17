@@ -13,8 +13,35 @@ pub(super) fn levels(data: &Value) -> Vec<ReasoningLevel> {
         .filter_map(|v| serde_json::from_value(v.clone()).ok())
         .collect()
 }
+pub(super) fn default_model(state: &Value) -> Model {
+    let provider = string(&state["model"], "provider");
+    let id = string(&state["model"], "id");
+    let description = if !provider.is_empty() && !id.is_empty() {
+        format!("{provider}/{id}")
+    } else {
+        "Model configured in Pi".into()
+    };
+    Model {
+        default: true,
+        id: "default".into(),
+        label: "Pi default".into(),
+        provider: None,
+        description: Some(description),
+        // The desktop picks an effort when levels are advertised. Keep
+        // Pi's own default effort unless the user chooses a concrete model.
+        reasoning_levels: vec![],
+        options: options(&Value::Null),
+    }
+}
 pub(super) async fn models(process: &mut Process) -> Result<Vec<Model>, HarnessError> {
     let mut backlog = vec![];
+    // Ask the fresh, no-session Pi process before probing concrete models.
+    // Pi resolves its own defaults, including overrides and its fallback.
+    let initial = process
+        .try_query(json!({"type":"get_state"}), &mut backlog)
+        .await?
+        .unwrap_or(Value::Null);
+    backlog.clear();
     let data = process
         .query(json!({"type":"get_available_models"}), &mut backlog)
         .await?;
@@ -57,7 +84,14 @@ pub(super) async fn models(process: &mut Process) -> Result<Vec<Model>, HarnessE
     }
     match refused {
         Some(error) if result.is_empty() => Err(error),
-        _ => Ok(result),
+        _ => {
+            // Only decorate a usable discovery result. An empty list must
+            // still reach the shared catalog retry/last-good handling.
+            if !result.is_empty() {
+                result.insert(0, default_model(&initial));
+            }
+            Ok(result)
+        }
     }
 }
 pub(crate) fn provider_name(id: &str) -> String {

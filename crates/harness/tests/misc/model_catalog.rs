@@ -62,14 +62,14 @@ async fn every_native_catalog_retains_last_good_and_cold_failure_stays_an_error(
         std::fs::write(&state, r#"{"fail":false,"id":"account-model"}"#).unwrap();
         let first = harness.model_catalog(true).await.unwrap();
         assert_eq!(first.source, "live", "{:?}", harness.id());
-        assert_eq!(
-            first.models[0].id,
-            if harness.id() == zeron_proto::HarnessId::Pi {
-                "fixture/account-model"
-            } else {
-                "account-model"
-            }
-        );
+        if harness.id() == zeron_proto::HarnessId::Pi {
+            let ids: Vec<_> = first.models.iter().map(|model| model.id.as_str()).collect();
+            assert_eq!(ids, ["default", "fixture/account-model"]);
+            assert!(first.models[0].default);
+            assert!(!first.models[1].default);
+        } else {
+            assert_eq!(first.models[0].id, "account-model");
+        }
         std::fs::write(&state, r#"{"fail":true,"id":"unused"}"#).unwrap();
         let retained = harness.model_catalog(true).await.unwrap();
         assert_eq!(retained.source, "cache");
@@ -234,6 +234,8 @@ for line in sys.stdin:
     request = json.loads(line)
     if 'id' not in request or 'type' not in request: continue
     kind, data, ok, error = request['type'], {}, True, None
+    if kind == 'get_state' and state.get('initial'):
+        data = {'model':{'id':state['initial'],'provider':'fixture'}}
     if kind == 'get_available_models':
         data = {'models':[{'id':m,'provider':'fixture','name':m} for m in state['models']]}
     if kind == 'get_available_thinking_levels': data = {'levels':['off']}
@@ -257,16 +259,48 @@ async fn pi_discovery_skips_a_listed_model_that_set_model_refuses() {
         zeron_harness::PiHarness::new().with_executable(&binary)
     };
 
-    let harness = catalog(r#"{"models":["first","gone","last"],"refuse":["gone"]}"#);
+    let harness =
+        catalog(r#"{"models":["first","gone","last"],"initial":"last","refuse":["gone"]}"#);
     let found = harness.model_catalog(true).await.unwrap();
     assert_eq!(found.source, "live");
     let ids: Vec<_> = found.models.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, ["fixture/first", "fixture/last"]);
+    assert_eq!(ids, ["default", "fixture/first", "fixture/last"]);
+    assert!(found.models[0].default);
+    assert_eq!(found.models[0].description.as_deref(), Some("fixture/last"));
+    assert!(found.models[1..].iter().all(|model| !model.default));
 
-    let harness = catalog(r#"{"models":["a","b"],"refuse":["a","b"]}"#);
+    let harness = catalog(r#"{"models":["a","b"],"initial":"a","refuse":["a","b"]}"#);
     let error = harness.model_catalog(true).await.unwrap_err().to_string();
     assert!(error.contains("Model not found: fixture/a"), "{error}");
 
     let harness = catalog(r#"{"models":["first","boom","last"],"crash":["boom"]}"#);
     assert!(harness.model_catalog(true).await.is_err());
+}
+
+#[tokio::test]
+async fn pi_empty_discovery_retains_last_good_and_cold_failure_stays_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = pi_binary(dir.path());
+    let state = dir.path().join("state.json");
+    let harness = || zeron_harness::PiHarness::new().with_executable(&binary);
+
+    std::fs::write(&state, r#"{"models":["good"],"initial":"good"}"#).unwrap();
+    let warm = harness();
+    let good = warm.model_catalog(true).await.unwrap();
+    assert_eq!(good.source, "live");
+    assert_eq!(good.models[0].description.as_deref(), Some("fixture/good"));
+
+    // The startup process may report a model even when discovery returns
+    // nothing. The sentinel alone is not a healthy catalog.
+    std::fs::write(&state, r#"{"models":[],"initial":"unavailable"}"#).unwrap();
+    let retained = warm.model_catalog(true).await.unwrap();
+    assert_eq!(retained.source, "cache");
+    assert_eq!(retained.models, good.models);
+    let cold = harness();
+    let error = cold.model_catalog(true).await.unwrap_err();
+    assert_eq!(
+        zeron_harness::CatalogFailure::classify(&error),
+        zeron_harness::CatalogFailureCode::Failed
+    );
+    assert!(cold.fallback_models()[0].default);
 }

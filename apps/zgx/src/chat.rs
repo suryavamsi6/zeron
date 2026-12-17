@@ -3223,6 +3223,12 @@ fn model_value(harness: &str, m: &Json) -> Value {
     if m["default"].as_bool() == Some(true) {
         fields.push(("default", Value::Bool(true)));
     }
+    // This is an informational hint, not an account provider to route to.
+    if harness == "pi" && id == "default"
+        && let Some(description) = m["description"].as_str()
+    {
+        fields.push(("description", Value::from(description)));
+    }
     let provider = &m["provider"];
     if let (Some(pid), Some(name)) = (provider["id"].as_str(), provider["name"].as_str())
         && !pid.is_empty()
@@ -9530,6 +9536,21 @@ mod tests {
         let provider = model_value("pi", &pi).field("provider").cloned().expect("a provider");
         assert_eq!(provider.field("id").map(text).as_deref(), Some("openai-codex"));
         assert_eq!(provider.field("name").map(text).as_deref(), Some("Codex"));
+    }
+
+    #[test]
+    fn pi_default_hint_reaches_picker_without_an_account_provider_or_effort_override() {
+        let model = model_value("pi", &json!({
+            "id": "default",
+            "label": "Pi default",
+            "description": "openai-codex/gpt-example",
+            "default": true,
+        }));
+        assert_eq!(model.field("value").map(text).as_deref(), Some("pi/default"));
+        assert_eq!(model.field("description").map(text).as_deref(), Some("openai-codex/gpt-example"));
+        assert!(matches!(model.field("default"), Some(Value::Bool(true))));
+        assert!(model.field("provider").is_none());
+        assert!(model.field("effort").is_none());
     }
 
     #[test]

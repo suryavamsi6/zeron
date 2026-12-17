@@ -637,7 +637,12 @@ impl Agents {
                     ("groups", groups.unwrap_or(Value::Nil)),
                     (
                         "can_add",
-                        Value::Bool(!cloud || harness.is_some_and(|h| !zeron_proto::providers::cloud_credentials(h).is_empty())),
+                        Value::Bool(if cloud {
+                            harness.is_some_and(|h| !zeron_proto::providers::cloud_credentials(h).is_empty())
+                        } else {
+                            // OMP owns its login flow; the desktop engine cannot initiate it.
+                            harness != Some(zeron_proto::HarnessId::Omp)
+                        }),
                     ),
                     (
                         "cloud_note",
@@ -2135,6 +2140,16 @@ fn epoch_secs(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_omp_does_not_offer_an_unsupported_login() {
+        let agents = Agents::new();
+        *agents.harnesses.borrow_mut() = vec![json!({"id": "omp"}), json!({"id": "pi"})];
+        let rendered = agents.value();
+        let rows = rendered.field("list").map(Value::list).unwrap();
+        assert!(matches!(rows[0].field("can_add"), Some(Value::Bool(false))));
+        assert!(matches!(rows[1].field("can_add"), Some(Value::Bool(true))));
+    }
 
     #[test]
     fn cloud_groups_follow_what_cloud_runs() {
