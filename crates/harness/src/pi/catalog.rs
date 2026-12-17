@@ -85,7 +85,11 @@ pub(super) async fn models(process: &mut Process) -> Result<Vec<Model>, HarnessE
     match refused {
         Some(error) if result.is_empty() => Err(error),
         _ => {
-            result.insert(0, default_model(&initial));
+            // Only decorate a usable discovery result. An empty list must
+            // still reach the shared catalog retry/last-good handling.
+            if !result.is_empty() {
+                result.insert(0, default_model(&initial));
+            }
             Ok(result)
         }
     }
