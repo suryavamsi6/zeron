@@ -178,6 +178,8 @@ pub mod methods {
     pub const LIST_CHANGE_REQUEST_PAGE: &str = "ListChangeRequestPage";
     pub const GET_CHANGE_REQUEST_REPOSITORY: &str = "GetChangeRequestRepository";
     pub const GET_CHANGE_REQUEST: &str = "GetChangeRequest";
+    pub const PREPARE_CREATE_CHANGE_REQUEST: &str = "PrepareCreateChangeRequest";
+    pub const CREATE_CHANGE_REQUEST: &str = "CreateChangeRequest";
     pub const POST_CHANGE_REQUEST_COMMENT: &str = "PostChangeRequestComment";
     pub const POST_CHANGE_REQUEST_REVIEW_COMMENT: &str = "PostChangeRequestReviewComment";
     pub const REPLY_CHANGE_REQUEST_THREAD: &str = "ReplyChangeRequestThread";
@@ -313,6 +315,8 @@ pub fn local_only(method: &str) -> bool {
     matches!(
         method,
         methods::ACCESS_TOKEN
+            | methods::PREPARE_CREATE_CHANGE_REQUEST
+            | methods::CREATE_CHANGE_REQUEST
             | methods::STEP_UP
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
