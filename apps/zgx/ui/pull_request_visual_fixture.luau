@@ -14,20 +14,31 @@ local created = ui.state("fixture_pr_creates", 0)
 local viewed = ui.state("fixture_pr_views", 0)
 local measured = ui.state("fixture_pr_dock_height", 0)
 local reserved = ui.state("fixture_pr_dock_target", 0)
+local function oid(prefix)
+	return prefix .. string.rep("0", 40 - #prefix)
+end
 local function review()
 	local s = phase:get()
 	return {
 		stage = s, repo = "acme/webapp", head = "feat/session-refresh", base = "main",
 		title = "Refresh sessions in the auth middleware",
-		ahead = if s == "checking" then nil else 3,
+		ahead = if s == "checking" then nil else 6,
+		head_sha = if s == "checking" then nil else oid("d29f50a"),
+		base_sha = if s == "checking" then nil else oid("62b0e4c"),
 		result = if s == "created" then { url = "https://github.com/acme/webapp/pull/128" } else nil,
 		commits = if s == "checking" then nil else {
-			{ sha = "d29f50a", title = "Add session refresh tests", lane = 1 },
-			{ sha = "5be27d0", title = "Read sessions with the current key", lane = 1 },
-			{ sha = "a3f9c18", title = "Rotate session keys", lane = 1 },
-			{ sha = "c70a92b", title = "Refresh sessions near expiry", lane = 1 },
-			{ sha = "e83c51a", title = "Add analytics consent banner", lane = 2 },
-			{ sha = "62b0e4c", title = "Track checkout funnel events", lane = 2 },
+			{ sha = "d29f50a", oid = oid("d29f50a"), parentOids = { oid("5be27d0"), oid("c70a92b") },
+				title = "Add session refresh tests", ref = "feat/session-refresh" },
+			{ sha = "5be27d0", oid = oid("5be27d0"), parentOids = { oid("a3f9c18") },
+				title = "Read sessions with the current key" },
+			{ sha = "a3f9c18", oid = oid("a3f9c18"), parentOids = { oid("62b0e4c") },
+				title = "Rotate session keys" },
+			{ sha = "c70a92b", oid = oid("c70a92b"), parentOids = { oid("e83c51a") },
+				title = "Refresh sessions near expiry" },
+			{ sha = "e83c51a", oid = oid("e83c51a"), parentOids = { oid("62b0e4c") },
+				title = "Add analytics consent banner", ref = "feat/checkout-analytics" },
+			{ sha = "62b0e4c", oid = oid("62b0e4c"), parentOids = {},
+				title = "Track checkout funnel events", ref = "main" },
 		},
 	}
 end

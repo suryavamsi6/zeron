@@ -2,6 +2,7 @@
 -- and supplies only real stages and evidence to this view.
 local Button = require("@self/button")
 local Motion = require("@self/motion")
+local Tooltip = require("@self/tooltip")
 
 local baseInk = "$text.primary"
 local muted = "$text.secondary"
@@ -9,7 +10,10 @@ local green = "$zeron.tone.success.ink"
 local amber = "$zeron.tone.warning.ink"
 local greenWash = "$zeron.tone.success.wash"
 local amberWash = "$zeron.tone.warning.wash"
-local blue = "$accent"
+local blue = "$zeron.tone.info.ink"
+local blueWash = "$zeron.tone.info.wash"
+local blueEdge = "$zeron.tone.info.edge"
+local teal = "$zeron.visual.series.teal"
 local separatorInk = "$border.subtle"
 local frames, frameMs = 4, 64
 local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -67,36 +71,80 @@ local function evidenceTag(value, ink, wash)
 	}
 end
 
--- Keep the connector inside each graph row and account for its full geometry.
--- The card itself never needs absolute anchors or an overlapping input layer.
-local function rail(ink, above, below, lane)
+local function branchTag(value, head, id)
 	return ui.row {
-		w = 45, self = "stretch", items = "stretch", shrink = 0, aria_hidden = true,
-		if lane and lane > 0 then ui.div { w = 15 * lane, shrink = 0 } else nil,
-		ui.column {
-			w = 12, items = "center", self = "stretch",
-			ui.div { grow = 1, min_h = 3, w = 1, bg = if above then "$border.strong" else "$surface.base" },
-			ui.div { w = 8, h = 8, shrink = 0, rounded = "$radius.sm", bg = ink },
-			ui.div { grow = 1, min_h = 3, w = 1, bg = if below then "$border.strong" else "$surface.base" },
-		},
+		id = id, rounded = "$radius.sm", bg = if head then blueWash else "$surface.sunken",
+		min_w = 0, max_w = "100%", px = "$space.1", py = ui.raw(2, "compact inline branch label"),
+		small(value, if head then blue else muted, { font = "$font.mono", min_w = 0, wrap = true }),
 	}
 end
 
-local function graphRow(props)
+-- Each segment is clipped to its real row's bounds. Edges use only the
+-- supplied Git parent OIDs, not list adjacency or labels. A single cubic
+-- inherited by both adjoining rows keeps the join tangent continuous.
+local function rail(rows, edges, index)
+	local node = rows[index]
+	local function x(lane) return 6 + 15 * lane end
+	return ui.canvas {
+		w = 49, self = "stretch", shrink = 0, aria_hidden = true, pointer_events = "none",
+		draw = function(c, _, h)
+			if h <= 0 then return end
+			for _, edge in ipairs(edges) do
+				if edge.from <= index and edge.to >= index then
+					local y0 = if edge.from == index then h / 2 else 0
+					local y1 = if edge.to == index then h / 2 else h
+					local length = edge.to - edge.from
+					local t0 = (index - edge.from + y0 / h - 0.5) / length
+					local t1 = (index - edge.from + y1 / h - 0.5) / length
+					local x0, change = x(rows[edge.from].lane), x(rows[edge.to].lane) - x(rows[edge.from].lane)
+					local function curve(t) return x0 + change * t * t * (3 - 2 * t) end
+					local function slope(t) return 6 * change * t * (1 - t) end
+					local dx, dy = (t1 - t0) / 3, (y1 - y0) / 3
+					local path = ui.path():move(curve(t0), y0)
+					c:stroke(path:cubic(curve(t0) + slope(t0) * dx, y0 + dy,
+						curve(t1) - slope(t1) * dx, y1 - dy, curve(t1), y1),
+						if rows[edge.from].lane == 1 then blueEdge else "$border.strong", 1)
+				end
+			end
+			local ink = if node.lane == 0 then muted elseif node.lane == 2 then teal else blue
+			c:fill(ui.path():arc(x(node.lane), h / 2, 3.5, 0, 360), ink)
+		end,
+	}
+end
+
+local function graphRow(rows, edges, index)
+	local node = rows[index]
 	return ui.row {
-		id = props.id, w_full = true, min_w = 0, min_h = 28, items = "center", gap = "$space.2",
-		px = "$space.2", hover = { bg = "$hover" }, on_mount = props.mount,
-		rail(props.ink, props.above, props.below, props.lane),
-		ui.column {
-			grow = 1, min_w = 0, py = "$space.1", gap = "$space.1",
+		id = "native-pr-commit-" .. tostring(index), w_full = true, min_w = 0, min_h = 28,
+		items = "center", gap = "$space.2", px = 2, hover = { bg = "$hover" },
+		rail(rows, edges, index),
+		ui.row {
+			grow = 1, min_w = 0, py = "$space.1", gap = "$space.2", items = "center", wrap = true,
 			ui.text {
-				props.name, literal = true, min_w = 0, wrap = true, color = baseInk,
+				node.title, literal = true, min_w = 0, wrap = true, color = baseInk,
 				text_size = "$font.size.sm", line_height = "$font.line.sm",
 			},
-			if props.detail then small(props.detail, muted, { font = "$font.mono", min_w = 0, wrap = true }) else nil,
+			if node.ref then branchTag(node.ref, node.lane ~= 0) else nil,
 		},
-		if props.value then small(props.value, muted, { font = "$font.mono", shrink = 0 }) else nil,
+		small(node.sha, muted, { font = "$font.mono", shrink = 0 }),
 	}
+end
+
+-- An explicit blue semantic action, independent of the app's default violet
+-- accent. The themed palette continues to resolve under custom themes.
+local function createButton(id, onClick, disabled, tooltip)
+	local props = {
+		id = id, h = 28, min_h = 28, min_w = 130, px = "$space.2", shrink = 0,
+		justify = "center", items = "center", rounded = "$radius.full", cursor = "pointer",
+		bg = "$palette.blue.700", hover = { bg = "$palette.blue.800" }, active = { bg = "$palette.blue.900" },
+		disabled = disabled, on_click = onClick, label = "Create pull request",
+		tooltip = if tooltip then Tooltip.of(tooltip) else nil,
+		ui.text {
+			"Create pull request", literal = true, wrap = false, font = "$font.sans",
+			aria_hidden = true, color = "$palette.gray.50", weight = "$font.weight.medium", text_size = "$font.size.sm",
+		},
+	}
+	return ui.button(props)
 end
 
 local function optionalText(s, max)
@@ -186,20 +234,90 @@ function M.card(props)
 		end
 	end
 
+	local function oid(value)
+		return if type(value) == "string" and (#value == 40 or #value == 64) and string.match(value, "^%x+$")
+			then string.lower(value) else nil
+	end
+
 	local function maybeHistory()
 		local row = model()
 		local commits = row.commits
 		if type(commits) ~= "table" then return nil end
 		local key = {}
+		local head = oid(row.head_sha)
+		local base = oid(row.base_sha)
 		for idx = 1, math.min(#commits, 6) do
 			local c = commits[idx]
 			if type(c) == "table" and optionalText(c.title, 160) and optionalText(c.sha, 64)
 				and #c.sha >= 7 and string.match(c.sha, "^%x+$") then
-				local side = if c.lane == 2 then 2 else 1
-				table.insert(key, tostring(side) .. c.sha:sub(1, 7) .. " " .. c.title)
+				local full = oid(c.oid)
+				if full and string.sub(full, 1, 7) ~= string.lower(string.sub(c.sha, 1, 7)) then full = nil end
+				local isHead = full and full == head
+				local isBase = full and full == base
+				local ref = if isHead then row.head elseif isBase then row.base else nil
+				local lane = if isBase then "0" elseif isHead then "1" else ""
+				local parents = {}
+				if full and type(c.parentOids) == "table" then
+					for pos = 1, math.min(#c.parentOids, 4) do
+						local parent = oid(c.parentOids[pos])
+						if parent then table.insert(parents, parent) end
+					end
+				end
+				table.insert(key, table.concat({ lane, string.sub(c.sha, 1, 7), c.title,
+					if optionalText(ref, 260) then ref else "", full or "", table.concat(parents, ",") }, "\t"))
 			end
 		end
 		return if #key > 0 then table.concat(key, "\n") else nil
+	end
+
+	local function history(key)
+		local rows, byOid = {}, {}
+		for _, line in ipairs(string.split(key, "\n")) do
+			local values = string.split(line, "\t")
+			local node = {
+				lane = tonumber(values[1]), sha = values[2], title = values[3],
+				ref = if values[4] ~= "" then values[4] else nil,
+				oid = values[5], parents = string.split(values[6], ","),
+			}
+			table.insert(rows, node)
+			if node.oid ~= "" then
+				byOid[node.oid] = if byOid[node.oid] == nil then #rows else false
+			end
+		end
+		local edges, occupied = {}, {}
+		for i, node in ipairs(rows) do
+			for lane = 0, 2 do
+				if occupied[lane] == i then occupied[lane] = nil end
+			end
+			node.lane = node.lane or 1
+			local known = 0
+			local seen = {}
+			for _, parent in ipairs(node.parents) do
+				local j = byOid[parent]
+				if byOid[node.oid] == i and type(j) == "number" and j > i and not seen[j] then
+					known += 1
+					seen[j] = true
+					local nextNode = rows[j]
+					if nextNode.lane == nil then
+						local choices = if known == 1 then { node.lane, 2, 0, 1 } else { 2, 0, 1 }
+						for _, lane in ipairs(choices) do
+							if not occupied[lane] then nextNode.lane = lane; break end
+						end
+						nextNode.lane = nextNode.lane or node.lane
+					end
+					if not occupied[nextNode.lane] then occupied[nextNode.lane] = j end
+					table.insert(edges, { from = i, to = j })
+				end
+			end
+		end
+		local stack = { w_full = true, min_w = 0, gap = 0 }
+		for i in ipairs(rows) do table.insert(stack, graphRow(rows, edges, i)) end
+		return ui.column(stack)
+	end
+
+	local function heading()
+		local row = model()
+		return if optionalText(row.title, 256) then row.title else "Create pull request"
 	end
 
 	local function about()
@@ -219,13 +337,10 @@ function M.card(props)
 		w_full = true, min_w = 0, gap = "$space.2",
 		ui.show(function() return not visible() end, ui.row {
 			w_full = true, justify = "end", wrap = true,
-			Button {
-				"Create pull request", id = "native-create-pull-request",
-				tone = "secondary", size = "xs",
-				on_click = function() if stage() == "idle" and not model().disabled_reason then props.create() end end,
-				disabled = function() return model().disabled_reason ~= nil end,
-				tooltip = function() return model().disabled_reason or "Review the pushed branch before creating a pull request." end,
-			},
+			createButton("native-create-pull-request",
+				function() if stage() == "idle" and not model().disabled_reason then props.create() end end,
+				function() return model().disabled_reason ~= nil end,
+				function() return model().disabled_reason or "Review the pushed branch before creating a pull request." end),
 		}),
 		ui.show(visible, ui.column {
 			id = "native-create-pull-request-card",
@@ -237,42 +352,33 @@ function M.card(props)
 				ui.column {
 					grow = 1, min_w = 0, gap = "$space.1",
 					ui.text {
-						"Create pull request", literal = true, min_w = 0, wrap = true,
+						heading, literal = true, min_w = 0, wrap = true,
 						text_size = "$font.size.md", weight = "$font.weight.semibold", color = baseInk,
 					},
-					ui.show(function()
-						return optionalText(model().title, 256)
-					end, small(detail("title"), muted, { wrap = true, min_w = 0 })),
+					ui.show(function() return optionalText(model().repo, 260) end,
+						small(detail("repo"), muted, { id = "native-pr-repository", wrap = true, min_w = 0 })),
 				},
 				ui.row {
-					role = "status", label = statement, min_w = 0, wrap = true,
+					role = "status", label = statement, min_w = 0, shrink = 0,
 					px = "$space.2", py = "$space.1", rounded = "$radius.sm", items = "center", gap = "$space.1",
 					bg = function() return if tone() == green then greenWash elseif tone() == amber then amberWash else "$surface.sunken" end,
 					ui.div { w = 6, h = 6, rounded = "$radius.sm", shrink = 0, bg = tone, aria_hidden = true },
 					small(function() return M.scramble(statement(), reveal:get()) end, tone, {
-						font = "$font.mono", min_w = 0, wrap = true, aria_hidden = true,
+						font = "$font.mono", min_w = 0, wrap = false, aria_hidden = true,
 					}),
 				},
 			},
-			ui.column {
-				w_full = true, min_w = 0, gap = 0, bg = "$surface.base", rounded = "$radius.md",
-				graphRow({ id = "native-pr-repository", name = "Repository", detail = detail("repo"), mount = enter(32),
-					ink = muted, above = false, below = true }),
-				graphRow({ id = "native-pr-head", name = "Head branch", detail = detail("head"), mount = enter(55),
-					ink = blue, above = true, below = true, lane = 1 }),
-				graphRow({ id = "native-pr-base", name = "Base branch", detail = detail("base"), mount = enter(78),
-					ink = "$border.strong", above = true, below = false }),
-				ui.presence(maybeHistory, function(key)
-					local stack = { w_full = true, min_w = 0, gap = 0 }
-					local list = string.split(key, "\n")
-					for i, line in ipairs(list) do
-						table.insert(stack, graphRow({ name = line:sub(10), value = line:sub(2, 8),
-							ink = if line:sub(1, 1) == "2" then "$zeron.pr.open" else blue,
-							above = i > 1, below = i < #list, lane = tonumber(line:sub(1, 1)) }))
-					end
-					return ui.column(stack)
-				end),
-			},
+			ui.show(function() return optionalText(model().head, 260) and optionalText(model().base, 260) end,
+				ui.row {
+					w_full = true, min_w = 0, gap = "$space.2", wrap = true, items = "center",
+					on_mount = enter(32),
+					branchTag(detail("head"), true, "native-pr-head"),
+					small("into", muted, { shrink = 0 }),
+					branchTag(detail("base"), false, "native-pr-base"),
+				}),
+			ui.presence(maybeHistory, function(key)
+				return ui.column { w_full = true, min_w = 0, on_mount = enter(55), history(key) }
+			end),
 			ui.row {
 				w_full = true, min_w = 0, gap = "$space.1", wrap = true, on_mount = enter(105),
 				ui.show(function()
@@ -290,16 +396,15 @@ function M.card(props)
 			ui.row {
 				w_full = true, min_w = 0, gap = "$space.2", wrap = true, items = "center",
 				small(about, muted, { grow = 1, min_w = 0, wrap = true }),
-				ui.show(function() return stage() == "ready" and not canOpen() end, Button {
-					"Create pull request", id = "native-confirm-pull-request", tone = "primary", size = "xs",
-					on_click = function() if stage() == "ready" and not canOpen() then props.create() end end,
-				}),
+				ui.show(function() return stage() == "ready" and not canOpen() end,
+					createButton("native-confirm-pull-request",
+						function() if stage() == "ready" and not canOpen() then props.create() end end)),
 				ui.show(function() return stage() == "created" or (stage() == "ready" and canOpen()) end, Button {
-					"View pull request", tone = "secondary", size = "xs",
+					"View pull request", tone = "secondary", size = "xs", shrink = 0, min_w = 118,
 					on_click = function() if canOpen() then props.view() end end,
 				}),
 				ui.show(function() return stage() ~= "submitting" end, Button {
-					"Dismiss", tone = "ghost", size = "xs",
+					"Dismiss", tone = "ghost", size = "xs", shrink = 0,
 					on_click = function() if stage() ~= "submitting" then props.dismiss() end end,
 				}),
 			},

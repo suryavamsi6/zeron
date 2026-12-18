@@ -89,6 +89,7 @@ function M.new(scope, request, publish, open)
 				put({
 					stage = "ready", repo = answer.repo, head = answer.head, base = answer.base,
 					title = answer.title, ahead = answer.ahead, commits = answer.commits, existing = existing,
+					head_sha = answer.headOid, base_sha = answer.baseOid,
 				})
 				return
 			end

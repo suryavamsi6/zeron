@@ -298,8 +298,29 @@ impl CreateChangeRequests {
             .filter_map(|commit| {
                 let sha = commit["sha"].as_str().filter(|value| oid(value))?;
                 let title = bounded_title(commit["commit"]["message"].as_str()?);
-                (!title.is_empty() && seen.insert(sha))
-                    .then(|| json!({"sha":&sha[..12],"title":title}))
+                if title.is_empty() || !seen.insert(sha.to_ascii_lowercase()) {
+                    return None;
+                }
+                let mut known_parents = BTreeSet::new();
+                let parents: Vec<_> = commit["parents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|parent| parent["sha"].as_str())
+                    .filter(|parent| {
+                        oid(parent)
+                            && parent.len() == sha.len()
+                            && !parent.eq_ignore_ascii_case(sha)
+                            && known_parents.insert(parent.to_ascii_lowercase())
+                    })
+                    .take(4)
+                    .collect();
+                let mut row =
+                    json!({"sha":&sha[..12], "oid":sha, "title":title, "parentOids":parents});
+                if sha.eq_ignore_ascii_case(&candidate.head_oid) {
+                    row["ref"] = json!(candidate.head);
+                }
+                Some(row)
             })
             .take(ahead.min(6) as usize)
             .collect();
@@ -573,9 +594,12 @@ mod tests {
                     endpoint,
                     &format!("repos/acme/example/compare/{}...{}", self.base, self.head)
                 );
-                json!({"ahead_by":8, "commits":(0..8).map(|n| json!({
-                    "sha":format!("{n:040x}"), "commit":{"message":format!("Subject {n}\n\nNot shown")}
-                })).collect::<Vec<_>>()})
+                json!({"ahead_by":8, "commits":(0u32..8).map(|n| {
+                    let sha = if n == 7 { self.head.clone() } else { format!("{n:040x}") };
+                    json!({"sha":sha, "commit":{"message":format!("Subject {n}\n\nNot shown")},
+                        "parents":[{"sha":format!("{:040x}", n.saturating_sub(1))},
+                            {"sha":self.base}, {"sha":self.base}, {"sha":"not-an-oid"}, {"sha":sha}]})
+                }).collect::<Vec<_>>()})
             } else if endpoint == "user" {
                 json!({"login":"tester"})
             } else {
@@ -657,6 +681,17 @@ mod tests {
         assert_eq!(commits.len(), 6);
         assert_eq!(commits.first().unwrap()["title"], "Subject 7");
         assert_eq!(commits.last().unwrap()["title"], "Subject 2");
+        assert_eq!(commits[0]["oid"], runner.head);
+        assert_eq!(commits[0]["ref"], "feature/topic");
+        assert_eq!(
+            commits[0]["parentOids"],
+            json!([format!("{:040x}", 6), runner.base])
+        );
+        assert!(commits[1].get("ref").is_none());
+        assert_eq!(
+            commits[1]["parentOids"],
+            json!([format!("{:040x}", 5), runner.base])
+        );
         let token = prepared["token"].as_str().unwrap();
         let get_root = || async { Some(root.clone()) };
         assert_eq!(
