@@ -32,6 +32,11 @@ test("native create pull request: preflight never writes and review is in the me
 	app:command("fixture.pr.reduced")
 	app:frames(30)
 	expect(app:has("#native-confirm-pull-request")).to_be(true)
+	local card_x, _, card_w = bounds(app, "#native-create-pull-request-card")
+	for _, selector in { "#native-pr-repository", "#native-pr-head", "#native-pr-base" } do
+		local x, _, w = bounds(app, selector)
+		expect(x >= card_x and x + w <= card_x + card_w).to_be(true)
+	end
 	local _, _, narrow_width, narrow_height = bounds(app, "#native-confirm-pull-request")
 	expect(narrow_width + 1 >= wide_width or narrow_height >= wide_height + 12).to_be(true)
 	app:click("#native-confirm-pull-request")
@@ -84,6 +89,16 @@ test("native create pull request: stock transcript reserves space above the comp
 	expect(app:state("fixture_shell_pr_submits")).to_be(1)
 	app:frames(30)
 	expect(app:tree("#native-create-pull-request-card")).to_contain("GitHub confirmed this pull request")
+	expect(app:state("fixture_shell_pr_reads")).to_be(0)
+	app:click('role:button "Refresh status"')
+	app:frames(30)
+	expect(app:state("fixture_shell_pr_reads")).to_be(1)
+	expect(app:tree("#native-create-pull-request-card")).to_contain("conflicts")
+	app:click('role:button "Refresh status"')
+	app:frames(30)
+	expect(app:state("fixture_shell_pr_reads")).to_be(2)
+	expect(app:tree("#native-create-pull-request-card")).to_contain("Merged")
+	expect(app:state("fixture_shell_pr_submits")).to_be(1)
 end)
 
 test("native create pull request: split keeps the review in its focused chat", function()

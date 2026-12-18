@@ -8,13 +8,11 @@ local baseInk = "$text.primary"
 local muted = "$text.secondary"
 local green = "$zeron.tone.success.ink"
 local amber = "$zeron.tone.warning.ink"
-local greenWash = "$zeron.tone.success.wash"
-local amberWash = "$zeron.tone.warning.wash"
 local blue = "$zeron.tone.info.ink"
 local blueWash = "$zeron.tone.info.wash"
 local blueEdge = "$zeron.tone.info.edge"
 local teal = "$zeron.visual.series.teal"
-local separatorInk = "$border.subtle"
+local purple = "$zeron.pr.merged"
 local frames, frameMs = 4, 64
 local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
@@ -36,22 +34,6 @@ function M.scramble(value: string, frame: number?): string
 	end))
 end
 
-local function title(stage, row)
-	if stage == "checking" then return "Checking branches" end
-	if stage == "ready" and row.existing then return "Pull request already open" end
-	if stage == "ready" then return "Ready to create" end
-	if stage == "submitting" then return "Creating on GitHub" end
-	if stage == "created" then
-		if row.existing or (type(row.result) == "table" and row.result.existing) then
-			return "Pull request already open"
-		end
-		return "Pull request opened"
-	end
-	if stage == "error" then return "Creation not confirmed" end
-	if stage == "unavailable" then return "Creation unavailable" end
-	return ""
-end
-
 local function small(value, color, extra)
 	local props = extra or {}
 	props[1] = value
@@ -60,15 +42,6 @@ local function small(value, color, extra)
 	props.text_size = "$font.size.xs"
 	props.line_height = "$font.line.xs"
 	return ui.text(props)
-end
-
-local function evidenceTag(value, ink, wash)
-	return ui.row {
-		rounded = "$radius.sm", bg = wash or "$surface.sunken", min_w = 0,
-		px = "$space.2", py = "$space.1", items = "center", gap = "$space.1",
-		ui.div { w = 6, h = 6, rounded = "$radius.sm", bg = ink, shrink = 0, aria_hidden = true },
-		small(value, ink, { wrap = true, min_w = 0 }),
-	}
 end
 
 local function branchTag(value, head, id)
@@ -82,11 +55,11 @@ end
 -- Each segment is clipped to its real row's bounds. Edges use only the
 -- supplied Git parent OIDs, not list adjacency or labels. A single cubic
 -- inherited by both adjoining rows keeps the join tangent continuous.
-local function rail(rows, edges, index)
+local function rail(rows, edges, index, publishedTone)
 	local node = rows[index]
-	local function x(lane) return 6 + 15 * lane end
+	local function x(lane) return 10 + 16 * lane end
 	return ui.canvas {
-		w = 49, self = "stretch", shrink = 0, aria_hidden = true, pointer_events = "none",
+		w = 50, self = "stretch", shrink = 0, aria_hidden = true, pointer_events = "none",
 		draw = function(c, _, h)
 			if h <= 0 then return end
 			for _, edge in ipairs(edges) do
@@ -103,45 +76,55 @@ local function rail(rows, edges, index)
 					local path = ui.path():move(curve(t0), y0)
 					c:stroke(path:cubic(curve(t0) + slope(t0) * dx, y0 + dy,
 						curve(t1) - slope(t1) * dx, y1 - dy, curve(t1), y1),
-						if rows[edge.from].lane == 1 then blueEdge else "$border.strong", 1)
+						if rows[edge.from].lane == 1 then (if publishedTone() == purple then "$zeron.tone.accent.edge" else blueEdge) else "$border.strong", 1)
 				end
 			end
-			local ink = if node.lane == 0 then muted elseif node.lane == 2 then teal else blue
+			local ink = if node.lane == 0 then muted elseif node.lane == 2 then teal elseif publishedTone() == purple then purple else blue
 			c:fill(ui.path():arc(x(node.lane), h / 2, 3.5, 0, 360), ink)
 		end,
 	}
 end
 
-local function graphRow(rows, edges, index)
+local function graphRow(rows, edges, index, compact, publishedTone)
 	local node = rows[index]
 	return ui.row {
 		id = "native-pr-commit-" .. tostring(index), w_full = true, min_w = 0, min_h = 28,
-		items = "center", gap = "$space.2", px = 2, hover = { bg = "$hover" },
-		rail(rows, edges, index),
+		items = "center", gap = "$space.2", hover = { bg = "$hover" },
+		rail(rows, edges, index, publishedTone),
 		ui.row {
-			grow = 1, min_w = 0, py = "$space.1", gap = "$space.2", items = "center", wrap = true,
+			grow = 1, min_w = 0, gap = "$space.2", items = "center", wrap = true,
 			ui.text {
-				node.title, literal = true, min_w = 0, wrap = true, color = baseInk,
+				node.title, literal = true, min_w = 0, wrap = true,
+				color = if node.lane == 1 then baseInk else muted,
 				text_size = "$font.size.sm", line_height = "$font.line.sm",
 			},
 			if node.ref then branchTag(node.ref, node.lane ~= 0) else nil,
 		},
 		small(node.sha, muted, { font = "$font.mono", shrink = 0 }),
+		if node.author ~= "" then ui.show(function() return not compact:get() end,
+			ui.row {
+				min_w = 50, max_w = 84, shrink = 0, justify = "end",
+				tooltip = Tooltip.of(node.authorFull),
+				small(node.author, muted, { min_w = 0, wrap = true }),
+			}) else nil,
 	}
 end
 
 -- An explicit blue semantic action, independent of the app's default violet
 -- accent. The themed palette continues to resolve under custom themes.
-local function createButton(id, onClick, disabled, tooltip)
+local function createButton(id, onClick, disabled, tooltip, label, secondary, tone)
 	local props = {
-		id = id, h = 28, min_h = 28, min_w = 130, px = "$space.2", shrink = 0,
+		id = id, h = 26, min_h = 26, min_w = if secondary then 82 else 130, px = "$space.2", shrink = 0,
 		justify = "center", items = "center", rounded = "$radius.full", cursor = "pointer",
-		bg = "$palette.blue.700", hover = { bg = "$palette.blue.800" }, active = { bg = "$palette.blue.900" },
-		disabled = disabled, on_click = onClick, label = "Create pull request",
+		bg = if secondary then "$popover.bg" else blueWash, border = 1,
+		border_color = if secondary then "$border" else blueEdge,
+		hover = { bg = "$hover" }, active = { bg = "$zeron.secondary.hover" },
+		disabled = disabled, on_click = onClick, label = label or "Create pull request",
 		tooltip = if tooltip then Tooltip.of(tooltip) else nil,
 		ui.text {
-			"Create pull request", literal = true, wrap = false, font = "$font.sans",
-			aria_hidden = true, color = "$palette.gray.50", weight = "$font.weight.medium", text_size = "$font.size.sm",
+			label or "Create pull request", literal = true, wrap = false, font = "$font.sans",
+			aria_hidden = true, color = tone or (if secondary then baseInk else blue),
+			weight = "$font.weight.medium", text_size = "$font.size.sm",
 		},
 	}
 	return ui.button(props)
@@ -173,14 +156,50 @@ function M.card(props)
 		local row = model()
 		return verifiedURL(row.existing, row) ~= nil or verifiedURL(row.result, row) ~= nil
 	end
+	local compact = ui.use_state(false)
+	local function published()
+		return canOpen() and (stage() == "created" or stage() == "ready")
+	end
+	local function verifiedStatus()
+		local row = model()
+		if not published() or type(row.status) ~= "table" or row.status.state ~= "verified" then return nil end
+		local right = verifiedURL(row.result, row) or verifiedURL(row.existing, row)
+		if verifiedURL(row.status, row) ~= right then return nil end
+		return row.status
+	end
 	local function statement()
-		return title(stage(), model())
+		local row, s = model(), stage()
+		local info = verifiedStatus()
+		if info then
+			if info.prState == "merged" then return "Merged" end
+			if info.prState == "closed" then return "Closed" end
+			if info.prState == "open" then return "Open" end
+			return "Status unknown"
+		end
+		if s == "checking" then return "Checking branches" end
+		if s == "submitting" then return "Creating on GitHub" end
+		if s == "error" then return "Creation not confirmed" end
+		if s == "unavailable" then return "Creation unavailable" end
+		if published() then return if row.status_error then "Status unknown" else "Pull request opened" end
+		return if s == "ready" then "Ready to create" else ""
 	end
 	local function tone()
-		local s = stage()
-		if s == "ready" or s == "created" then return green end
+		local info, s = verifiedStatus(), stage()
+		if info then
+			if info.prState == "merged" then return purple end
+			if info.prState == "open" then return green end
+			if info.prState == "closed" then return amber end
+			return muted
+		end
+		if s == "ready" and not model().status_error or s == "created" and not model().status_error then return green end
 		if s == "unavailable" or s == "error" then return amber end
 		return muted
+	end
+	local function prNumber()
+		local row = model()
+		local right = verifiedURL(row.result, row) or verifiedURL(row.existing, row)
+		local number = if right then right:match("/pull/([1-9]%d*)$") else nil
+		return if published() and number and #number <= 14 then "#" .. number else ""
 	end
 
 	local reveal = ui.use_state(nil :: number?)
@@ -239,6 +258,21 @@ function M.card(props)
 			then string.lower(value) else nil
 	end
 
+	local function authorFields(value)
+		local login = value.authorLogin
+		if not optionalText(login, 100) or not string.match(login, "^[A-Za-z0-9%-%[%]_]+$") then return "", "" end
+		local stamp = value.authorAt
+		if type(stamp) ~= "number" or stamp < 1 or stamp >= 253402300800 or stamp ~= math.floor(stamp) then return login, login end
+		if type(os) ~= "table" or type(os.date) ~= "function" or type(os.time) ~= "function" then return login, login end
+		local ok, date = pcall(os.date, "!%Y-%m-%d", stamp)
+		if not ok or type(date) ~= "string" then return login, login end
+		local elapsed = os.time() - stamp
+		local age = if elapsed < 0 then date elseif elapsed < 60 then "now"
+			elseif elapsed < 3600 then tostring(math.floor(elapsed / 60)) .. "m"
+			elseif elapsed < 86400 then tostring(math.floor(elapsed / 3600)) .. "h" else date
+		return login .. " · " .. age, login .. " · " .. date
+	end
+
 	local function maybeHistory()
 		local row = model()
 		local commits = row.commits
@@ -263,8 +297,10 @@ function M.card(props)
 						if parent then table.insert(parents, parent) end
 					end
 				end
+				local author, fullAuthor = authorFields(c)
 				table.insert(key, table.concat({ lane, string.sub(c.sha, 1, 7), c.title,
-					if optionalText(ref, 260) then ref else "", full or "", table.concat(parents, ",") }, "\t"))
+					if optionalText(ref, 260) then ref else "", full or "", table.concat(parents, ","),
+					author, fullAuthor }, "\t"))
 			end
 		end
 		return if #key > 0 then table.concat(key, "\n") else nil
@@ -278,6 +314,7 @@ function M.card(props)
 				lane = tonumber(values[1]), sha = values[2], title = values[3],
 				ref = if values[4] ~= "" then values[4] else nil,
 				oid = values[5], parents = string.split(values[6], ","),
+				author = values[7], authorFull = values[8],
 			}
 			table.insert(rows, node)
 			if node.oid ~= "" then
@@ -311,7 +348,7 @@ function M.card(props)
 			end
 		end
 		local stack = { w_full = true, min_w = 0, gap = 0 }
-		for i in ipairs(rows) do table.insert(stack, graphRow(rows, edges, i)) end
+		for i in ipairs(rows) do table.insert(stack, graphRow(rows, edges, i, compact, tone)) end
 		return ui.column(stack)
 	end
 
@@ -320,16 +357,71 @@ function M.card(props)
 		return if optionalText(row.title, 256) then row.title else "Create pull request"
 	end
 
+	local function canRefresh()
+		return published() and model().status_available == true and props.refresh ~= nil
+	end
 	local function about()
-		local row = model()
+		local row, info = model(), verifiedStatus()
 		if stage() == "error" or stage() == "unavailable" then
 			return if optionalText(row.disabled_reason, 180) then row.disabled_reason
 				elseif optionalText(row.error, 180) then row.error
 				elseif stage() == "error" then "Check GitHub before trying again."
 				else "An already-pushed branch is required."
 		end
-		if stage() == "created" then return "GitHub confirmed this pull request." end
-		return "No commits, pushes, or merges."
+		if published() then
+			if row.status_refreshing then return "Checking GitHub status" end
+			if optionalText(row.status_error, 180) then return row.status_error end
+			if info then
+				if info.prState == "merged" then return "Merged into " .. (if optionalText(row.base, 260) then row.base else "the base branch") end
+				if info.prState == "closed" then return "Closed on GitHub" end
+				if info.prState == "open" and info.mergeability == "conflicting" then return "GitHub reports merge conflicts" end
+				if info.prState == "open" and info.mergeability == "mergeable" then return "Mergeable on GitHub" end
+			end
+			return "GitHub confirmed this pull request."
+		end
+		if stage() == "submitting" then return "Waiting for GitHub to confirm" end
+		if stage() == "checking" then return "Verifying the pushed branch" end
+		return ""
+	end
+	local function checks()
+		local info = verifiedStatus()
+		if not info or type(info.ci) ~= "table" then return nil end
+		local labels = { passed = "Checks passed", failed = "Checks failed", pending = "Checks pending",
+			skipped = "Checks skipped", noChecks = "No checks reported" }
+		return labels[info.ci.state]
+	end
+	local function checkLabel()
+		local info = verifiedStatus()
+		local label = checks()
+		if not info or not label then return "" end
+		local n = info.ci.totalCount
+		if type(n) == "number" and n >= 1 and n <= 10000 and n == math.floor(n) then
+			return label .. " · " .. tostring(n)
+		end
+		return label
+	end
+	local function checkTone()
+		local info = verifiedStatus()
+		if info and type(info.ci) == "table" then
+			if info.ci.state == "passed" then return green end
+			if info.ci.state == "failed" then return "$zeron.tone.danger.ink" end
+			if info.ci.state == "pending" then return amber end
+		end
+		return muted
+	end
+	local function identity()
+		return ui.row {
+			w_full = true, min_w = 0, gap = "$space.1", wrap = true, items = "center",
+			ui.show(function() return optionalText(model().repo, 260) end,
+				small(detail("repo"), baseInk, { id = "native-pr-repository", min_w = 0, wrap = true })),
+			ui.show(function() return optionalText(model().head, 260) and optionalText(model().base, 260) end,
+				ui.row {
+					min_w = 0, max_w = "100%", gap = "$space.1", wrap = true, items = "center",
+					branchTag(detail("head"), true, "native-pr-head"),
+					small("→", muted, { shrink = 0, aria_hidden = true }),
+					branchTag(detail("base"), false, "native-pr-base"),
+				}),
+		}
 	end
 
 	return ui.column {
@@ -344,69 +436,73 @@ function M.card(props)
 		}),
 		ui.show(visible, ui.column {
 			id = "native-create-pull-request-card",
-			w_full = true, min_w = 0, gap = "$space.2",
-			bg = "$surface.raised", border = 1, border_color = "$border", rounded = "$radius.lg",
-			p = "$space.3", on_mount = enter(0),
+			w_full = true, min_w = 0, gap = "$space.1",
+			bg = "$popover.bg", border = 1, border_color = "$border.subtle",
+			rounded = ui.raw(15, "reference PR silhouette"),
+			p = ui.raw(14, "reference PR card inner alignment"), on_mount = enter(0),
+			on_resize = function(size)
+				local narrow = size.w < 500
+				if compact:peek() ~= narrow then compact:set(narrow) end
+			end,
 			ui.row {
-				w_full = true, min_w = 0, gap = "$space.2", wrap = true, items = "start",
-				ui.column {
-					grow = 1, min_w = 0, gap = "$space.1",
+				w_full = true, min_w = 0, gap = "$space.2", items = "start",
+				ui.row {
+					grow = 1, min_w = 0, gap = "$space.1", wrap = true, items = "center",
 					ui.text {
 						heading, literal = true, min_w = 0, wrap = true,
-						text_size = "$font.size.md", weight = "$font.weight.semibold", color = baseInk,
+						text_size = ui.raw(14, "reference card title"), weight = "$font.weight.semibold", color = baseInk,
 					},
-					ui.show(function() return optionalText(model().repo, 260) end,
-						small(detail("repo"), muted, { id = "native-pr-repository", wrap = true, min_w = 0 })),
+					ui.show(function() return prNumber() ~= "" end, small(prNumber, muted, { shrink = 0 })),
 				},
 				ui.row {
-					role = "status", label = statement, min_w = 0, shrink = 0,
-					px = "$space.2", py = "$space.1", rounded = "$radius.sm", items = "center", gap = "$space.1",
-					bg = function() return if tone() == green then greenWash elseif tone() == amber then amberWash else "$surface.sunken" end,
-					ui.div { w = 6, h = 6, rounded = "$radius.sm", shrink = 0, bg = tone, aria_hidden = true },
-					small(function() return M.scramble(statement(), reveal:get()) end, tone, {
-						font = "$font.mono", min_w = 0, wrap = false, aria_hidden = true,
-					}),
+					role = "status", label = statement, min_w = 0, shrink = 0, items = "center", gap = "$space.1",
+					ui.div { w = 6, h = 6, rounded = "$radius.full", shrink = 0, bg = tone, aria_hidden = true },
+					small(function() return M.scramble(statement(), reveal:get()) end, tone,
+						{ font = "$font.mono", min_w = 0, wrap = false, aria_hidden = true }),
 				},
 			},
-			ui.show(function() return optionalText(model().head, 260) and optionalText(model().base, 260) end,
-				ui.row {
-					w_full = true, min_w = 0, gap = "$space.2", wrap = true, items = "center",
-					on_mount = enter(32),
-					branchTag(detail("head"), true, "native-pr-head"),
-					small("into", muted, { shrink = 0 }),
-					branchTag(detail("base"), false, "native-pr-base"),
-				}),
 			ui.presence(maybeHistory, function(key)
 				return ui.column { w_full = true, min_w = 0, on_mount = enter(55), history(key) }
 			end),
+			ui.show(function() return checks() ~= nil end, ui.row {
+				w_full = true, items = "center", min_w = 0, gap = "$space.1", on_mount = enter(105),
+				ui.row {
+					rounded = "$radius.full", border = 1, border_color = "$border.subtle",
+					items = "center", px = "$space.2", py = "$space.1",
+					small(checkLabel, checkTone, { min_w = 0, wrap = true }),
+				},
+			}),
 			ui.row {
-				w_full = true, min_w = 0, gap = "$space.1", wrap = true, on_mount = enter(105),
-				ui.show(function()
-					local n = model().ahead
-					return (stage() == "ready" or stage() == "submitting" or stage() == "created")
-						and type(n) == "number" and n >= 1 and n <= 100000 and n == math.floor(n)
-				end, evidenceTag(function()
-					local n = model().ahead
-					if type(n) ~= "number" or n < 1 or n > 100000 then return "" end
-					return string.format("%d %s ahead", n, if n == 1 then "commit" else "commits")
-				end, green, greenWash)),
-				ui.show(function() return stage() == "ready" and not canOpen() end, evidenceTag("Branches verified", green, greenWash)),
-			},
-			ui.div { w_full = true, h = 1, bg = separatorInk, aria_hidden = true },
-			ui.row {
-				w_full = true, min_w = 0, gap = "$space.2", wrap = true, items = "center",
-				small(about, muted, { grow = 1, min_w = 0, wrap = true }),
-				ui.show(function() return stage() == "ready" and not canOpen() end,
-					createButton("native-confirm-pull-request",
-						function() if stage() == "ready" and not canOpen() then props.create() end end)),
-				ui.show(function() return stage() == "created" or (stage() == "ready" and canOpen()) end, Button {
-					"View pull request", tone = "secondary", size = "xs", shrink = 0, min_w = 118,
-					on_click = function() if canOpen() then props.view() end end,
-				}),
-				ui.show(function() return stage() ~= "submitting" end, Button {
-					"Dismiss", tone = "ghost", size = "xs", shrink = 0,
-					on_click = function() if stage() ~= "submitting" then props.dismiss() end end,
-				}),
+				w_full = true, min_w = 0, gap = "$space.2", wrap = true, items = "end", justify = "between",
+				pt = "$space.2",
+				ui.column {
+					w = function()
+						if compact:get() or published() then return "100%" end
+						return "55%"
+					end,
+					min_w = 0, gap = "$space.1",
+					identity(),
+					ui.show(function() return about() ~= "" end, small(about, tone, {
+						id = "native-pr-outcome", min_w = 0, wrap = true,
+					})),
+				},
+				ui.row {
+					grow = 1, min_w = 0, gap = "$space.2", wrap = true, justify = "end", items = "center",
+					ui.show(function() return stage() == "ready" and not canOpen() end,
+						createButton("native-confirm-pull-request",
+							function() if stage() == "ready" and not canOpen() then props.create() end end)),
+					ui.show(canRefresh, Button {
+						"Refresh status", id = "native-refresh-pull-request", tone = "ghost", size = "xs", shrink = 0,
+						disabled = function() return model().status_refreshing == true end,
+						on_click = function() if canRefresh() and not model().status_refreshing then props.refresh() end end,
+					}),
+					ui.show(published, createButton("native-view-pull-request",
+						function() if published() then props.view() end end, nil, nil, "View pull request", true)),
+					ui.show(function() return stage() ~= "submitting" end, Button {
+						"Dismiss", tone = "ghost", size = "xs", shrink = 0,
+						on_click = function() if stage() ~= "submitting" then props.dismiss() end end,
+					}),
+				},
 			},
 		}),
 	}

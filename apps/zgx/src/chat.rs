@@ -1090,11 +1090,15 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
     host.async_action("chat.prepare_create_pr", |args| {
         let allowed = crate::plugins::preview::refuse("chat.prepare_create_pr");
-        async move { allowed?; create_pr_rpc(args, false).await }
+        async move { allowed?; create_pr_rpc(args, PrAction::Prepare).await }
     });
     host.async_action("chat.create_pr", |args| {
         let allowed = crate::plugins::preview::refuse("chat.create_pr");
-        async move { allowed?; create_pr_rpc(args, true).await }
+        async move { allowed?; create_pr_rpc(args, PrAction::Submit).await }
+    });
+    host.async_action("chat.pr_status", |args| {
+        let allowed = crate::plugins::preview::refuse("chat.pr_status");
+        async move { allowed?; create_pr_rpc(args, PrAction::Status).await }
     });
     host.async_action("chat.native_child_control", |args| {
         let allowed = crate::plugins::preview::refuse("chat.native_child_control");
@@ -4492,7 +4496,9 @@ fn queued_attachment(path: &str) -> Value {
     Value::record(fields)
 }
 
-async fn create_pr_rpc(args: Value, submit: bool) -> Result<Value, String> {
+enum PrAction { Prepare, Submit, Status }
+
+async fn create_pr_rpc(args: Value, action: PrAction) -> Result<Value, String> {
     let id = args.field("session").map(text).unwrap_or_default();
     let chats = CHATS.with(Rc::clone);
     let known_local = chats.chat(&id).is_some_and(|chat| {
@@ -4503,16 +4509,16 @@ async fn create_pr_rpc(args: Value, submit: bool) -> Result<Value, String> {
     if !known_local {
         return Ok(json_value(json!({"state":"unavailable", "reason":"Open this chat on its own desktop."})));
     }
-    let (method, params) = if submit {
-        ("CreateChangeRequest", json!({"chatId":id,"token":args.field("token").map(text)}))
-    } else {
-        ("PrepareCreateChangeRequest", json!({"chatId":id}))
+    let (method, params) = match action {
+        PrAction::Submit => ("CreateChangeRequest", json!({"chatId":id,"token":args.field("token").map(text)})),
+        PrAction::Prepare => ("PrepareCreateChangeRequest", json!({"chatId":id})),
+        PrAction::Status => ("GetCreatedChangeRequestStatus", json!({"chatId":id,"receipt":args.field("receipt").map(text)})),
     };
     match engine::get().call(method, params).await {
         Ok(reply) => Ok(json_value(reply)),
-        Err(_) if submit => Ok(json_value(json!({"state":"uncertain",
+        Err(_) if matches!(action, PrAction::Submit) => Ok(json_value(json!({"state":"uncertain",
             "reason":"The engine did not confirm creation. Check Pull requests on GitHub first."}))),
-        Err(_) => Ok(json_value(json!({"state":"unavailable", "reason":"Could not prepare this pull request. Check that the local engine is up to date."}))),
+        Err(_) => Ok(json_value(json!({"state":"unavailable", "reason":"Could not read this pull request. Check that the local engine is up to date."}))),
     }
 }
 

@@ -5,6 +5,9 @@ local store = require("@app/screens/chat/store")
 local sessions = require("@account/sessions")
 local prep = ui.state("fixture_shell_pr_prepares", 0)
 local submit = ui.state("fixture_shell_pr_submits", 0)
+local reads = ui.state("fixture_shell_pr_reads", 0)
+local receipt = "1b96370b-cf27-43e8-a7b6-1aa758c867be"
+local url = "https://github.com/acme/webapp/pull/128"
 local bind = PR.new
 PR.new = function(scope, _, publish, open)
 	return bind(scope, function(action, params)
@@ -16,10 +19,20 @@ PR.new = function(scope, _, publish, open)
 					prep:set(prep:peek() + 1)
 					ok({ state = "ready", repo = "acme/webapp", head = "feat/session-refresh", base = "main",
 						title = "Refresh sessions in the auth middleware", ahead = 3, token = "fake-fixture-only" })
+				elseif action == "chat.pr_status" then
+					assert(params.receipt == receipt and params.url == nil)
+					reads:set(reads:peek() + 1)
+					if reads:peek() == 1 then
+						ok({ state = "verified", number = 128, url = url, prState = "open",
+							mergeability = "conflicting", ci = { state = "pending", totalCount = 3 } })
+					else
+						ok({state = "verified", number = 128, url = url, prState = "merged",
+							mergeability = "unknown", ci = { state = "passed", totalCount = 3 } })
+					end
 				else
 					assert(action == "chat.create_pr" and params.token == "fake-fixture-only")
 					submit:set(submit:peek() + 1)
-					ok({ state = "created", url = "https://github.com/acme/webapp/pull/128" })
+					ok({ state = "created", url = url, number = 128, receipt = receipt })
 				end
 			end,
 		}

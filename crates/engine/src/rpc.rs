@@ -4664,6 +4664,21 @@ impl RpcService for EngineRpc {
                 };
                 RpcReply::value(&reply)
             }
+            methods::GET_CREATED_CHANGE_REQUEST_STATUS => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed("Open this chat on its own desktop to refresh the pull request".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P { chat_id: String, receipt: String }
+                let p: P = parse_params(params)?;
+                if p.chat_id.is_empty() || p.chat_id.len() > 256 || uuid::Uuid::parse_str(&p.receipt).is_err() {
+                    return Err(RpcError::BadParams("A pull request preview receipt is required".into()));
+                }
+                let status = self.create_change_requests.read_status(&self.github, &p.chat_id,
+                    &p.receipt, || self.create_change_request_root(&p.chat_id)).await;
+                RpcReply::value(&status)
+            }
             methods::WATCH_CHECKOUT_CHANGE_REQUEST => {
                 let p: CheckoutChangeRequestParams = parse_params(params)?;
                 let cwd = self.change_request_root(&p.cwd).await?;

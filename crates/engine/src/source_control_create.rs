@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LEASE: Duration = Duration::from_secs(120);
+const STATUS_LIFETIME: Duration = Duration::from_secs(600);
+const STATUS_INTERVAL: Duration = Duration::from_secs(2);
 const INCONCLUSIVE: &str =
     "GitHub did not confirm creation. Check Pull requests on GitHub before trying again.";
 const CHECKOUT_CHANGED: &str = "The checkout or GitHub branch changed. Review it again.";
@@ -11,6 +13,7 @@ const CHECKOUT_CHANGED: &str = "The checkout or GitHub branch changed. Review it
 #[derive(Clone, Default)]
 pub(crate) struct CreateChangeRequests {
     pending: Arc<std::sync::Mutex<BTreeMap<String, Confirmation>>>,
+    status: Arc<std::sync::Mutex<BTreeMap<String, StatusReceipt>>>,
     // Serialize posts, and never try another post for an ambiguous same target in this engine.
     submitted: Arc<tokio::sync::Mutex<BTreeSet<(String, String, String)>>>,
 }
@@ -19,6 +22,15 @@ struct Confirmation {
     token: String,
     expires: Instant,
     candidate: Candidate,
+}
+
+#[derive(Clone)]
+struct StatusReceipt {
+    token: String,
+    expires: Instant,
+    last_read: Option<Instant>,
+    candidate: Candidate,
+    number: u64,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -35,7 +47,7 @@ struct Candidate {
 
 enum Inspection {
     Candidate(Candidate, Comparison),
-    Existing(Candidate, String),
+    Existing(Candidate, u64, String),
 }
 
 struct Comparison {
@@ -43,20 +55,168 @@ struct Comparison {
     commits: Vec<Value>,
 }
 
-fn existing(candidate: &Candidate, url: String) -> Value {
-    json!({"state":"existing", "url":url, "repo":candidate.repo,
-        "head":candidate.head, "base":candidate.base,
-        "title":(!candidate.title.is_empty()).then_some(&candidate.title)})
-}
-
 pub(crate) fn unavailable(reason: &str) -> Value {
     json!({"state":"unavailable", "reason":reason})
 }
 
 impl CreateChangeRequests {
+    fn published(
+        &self,
+        session: &str,
+        state: &str,
+        candidate: Candidate,
+        number: u64,
+        url: String,
+    ) -> Value {
+        let mut reply = json!({"state":state, "url":url, "number":number, "repo":candidate.repo,
+            "head":candidate.head, "base":candidate.base,
+            "title":(!candidate.title.is_empty()).then_some(&candidate.title)});
+        // An existing PR may have advanced beyond this local checkout. Its URL is still real,
+        // but do not grant reads for an unverified revision or label it as this worktree's PR.
+        if !oid(&candidate.base_oid) {
+            return reply;
+        }
+        if let Ok(mut receipts) = self.status.lock() {
+            let now = Instant::now();
+            receipts.retain(|_, r| r.expires > now);
+            if receipts.len() < 32 || receipts.contains_key(session) {
+                let token = uuid::Uuid::new_v4().to_string();
+                reply["receipt"] = json!(token);
+                receipts.insert(
+                    session.into(),
+                    StatusReceipt {
+                        token,
+                        expires: now + STATUS_LIFETIME,
+                        last_read: None,
+                        candidate,
+                        number,
+                    },
+                );
+            }
+        }
+        reply
+    }
+
+    pub(crate) async fn read_status<F, Fut>(
+        &self,
+        github: &GitHubCli,
+        session: &str,
+        receipt: &str,
+        root: F,
+    ) -> Value
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Option<PathBuf>>,
+    {
+        let valid = self.status.lock().ok().and_then(|mut receipts| {
+            let saved = receipts.get_mut(session)?;
+            let now = Instant::now();
+            if saved.token != receipt
+                || saved.expires <= now
+                || saved
+                    .last_read
+                    .is_some_and(|last| now.duration_since(last) < STATUS_INTERVAL)
+            {
+                return None;
+            }
+            saved.last_read = Some(now);
+            Some(saved.clone())
+        });
+        let Some(receipt) = valid else {
+            return unavailable(
+                "Wait a moment or reopen the pull request preview to refresh its status.",
+            );
+        };
+        let candidate = &receipt.candidate;
+        if root().await.as_deref() != Some(candidate.checkout.as_path())
+            || !same_local_head(github, candidate).await
+        {
+            return unavailable(CHECKOUT_CHANGED);
+        }
+        let pr = match get(
+            github,
+            format!("repos/{}/pulls/{}", candidate.repo, receipt.number),
+        )
+        .await
+        {
+            Ok(pr) => pr,
+            Err(reason) => return unavailable(&reason),
+        };
+        let Some((number, url)) =
+            matching_pr(&pr, candidate).filter(|(number, _)| *number == receipt.number)
+        else {
+            return unavailable(CHECKOUT_CHANGED);
+        };
+        let remote_base = pr["base"]["sha"].as_str().filter(|sha| oid(sha));
+        let merged = pr["state"] == "closed"
+            && pr["merged"] == true
+            && pr["merged_at"]
+                .as_str()
+                .is_some_and(|time| DateTime::parse_from_rfc3339(time).is_ok());
+        if pr["head"]["sha"] != candidate.head_oid
+            || remote_base.is_none()
+            || remote_base != Some(candidate.base_oid.as_str()) && !merged
+        {
+            return unavailable(CHECKOUT_CHANGED);
+        }
+        let pr_state = match pr["state"].as_str() {
+            Some("open") if pr["merged"] == false => "open",
+            Some("closed") if merged => "merged",
+            Some("closed") if pr["merged"] == false => "closed",
+            _ => "unknown",
+        };
+        let mergeability = match (pr_state, pr["mergeable"].as_bool()) {
+            ("open", Some(true)) => "mergeable",
+            ("open", Some(false)) => "conflicting",
+            _ => "unknown",
+        };
+        let mut ci = json!({"state":"unknown"});
+        if let Ok(metadata) = github.fetch_pr_metadata(&url, &url).await {
+            if !candidate.actor.is_empty()
+                && metadata
+                    .viewer_login
+                    .as_deref()
+                    .is_some_and(|actor| actor != candidate.actor)
+            {
+                return unavailable(
+                    "GitHub is signed in as a different account. Reopen the pull request preview.",
+                );
+            }
+            if metadata.head_ref_oid.as_deref() != Some(candidate.head_oid.as_str()) {
+                return unavailable(CHECKOUT_CHANGED);
+            }
+            // GraphQL can return a rollup for a different head. Only explicit "no checks"
+            // or a rollup carrying the exact requested commit may be described as known.
+            let bound = match metadata.status_check_rollup.as_ref() {
+                Some(None) => true,
+                Some(Some(rollup)) => rollup
+                    .commit
+                    .as_ref()
+                    .is_some_and(|c| c.oid == candidate.head_oid),
+                None => false,
+            };
+            if bound {
+                let (_, checks, _, _) = metadata.into_fields();
+                if checks.state != zeron_proto::change_request_assessment::CiState::Unknown {
+                    ci = json!(checks);
+                }
+            }
+        }
+        if receipt.expires <= Instant::now()
+            || root().await.as_deref() != Some(candidate.checkout.as_path())
+            || !same_local_head(github, candidate).await
+        {
+            return unavailable(CHECKOUT_CHANGED);
+        }
+        json!({"state":"verified", "number":number, "url":url, "prState":pr_state,
+            "mergeability":mergeability, "ci":ci})
+    }
+
     pub(crate) async fn prepare(&self, github: &GitHubCli, session: &str, root: &Path) -> Value {
         match self.inspect(github, root).await {
-            Ok(Inspection::Existing(candidate, url)) => existing(&candidate, url),
+            Ok(Inspection::Existing(candidate, number, url)) => {
+                self.published(session, "existing", candidate, number, url)
+            }
             Ok(Inspection::Candidate(candidate, comparison)) => {
                 if self.submitted.lock().await.contains(&candidate.target()) {
                     return json!({"state":"uncertain", "reason":INCONCLUSIVE});
@@ -120,13 +280,13 @@ impl CreateChangeRequests {
             return unavailable(CHECKOUT_CHANGED);
         };
         match self.inspect(github, &root_before).await {
-            Ok(Inspection::Existing(candidate, url))
+            Ok(Inspection::Existing(candidate, number, url))
                 if candidate.target() == lease.candidate.target()
                     && candidate.checkout == lease.candidate.checkout =>
             {
-                existing(&candidate, url)
+                self.published(session, "existing", candidate, number, url)
             }
-            Ok(Inspection::Existing(_, _)) => unavailable(CHECKOUT_CHANGED),
+            Ok(Inspection::Existing(_, _, _)) => unavailable(CHECKOUT_CHANGED),
             Ok(Inspection::Candidate(candidate, _)) => {
                 if candidate != lease.candidate
                     || Instant::now() >= lease.expires
@@ -164,7 +324,7 @@ impl CreateChangeRequests {
                     }
                     matching_pr(&v, &candidate).ok_or(ChangeRequestError::Decode)
                 }) {
-                    Ok(url) => json!({"state":"created", "url":url}),
+                    Ok((number, url)) => self.published(session, "created", candidate, number, url),
                     Err(_) => json!({"state":"uncertain", "reason":INCONCLUSIVE}),
                 }
             }
@@ -253,16 +413,19 @@ impl CreateChangeRequests {
         let prs = prs
             .as_array()
             .ok_or_else(|| ChangeRequestError::Decode.to_string())?;
-        if let Some((url, title)) = prs.iter().find_map(|pr| {
-            matching_pr(pr, &candidate).map(|url| {
-                (
-                    url,
-                    pr["title"].as_str().map(bounded_title).unwrap_or_default(),
-                )
-            })
-        }) {
-            candidate.title = title;
-            return Ok(Inspection::Existing(candidate, url));
+        if let Some((pr, number, url)) = prs
+            .iter()
+            .find_map(|pr| matching_pr(pr, &candidate).map(|(number, url)| (pr, number, url)))
+        {
+            candidate.title = pr["title"].as_str().map(bounded_title).unwrap_or_default();
+            if pr["head"]["sha"] == candidate.head_oid {
+                candidate.base_oid = pr["base"]["sha"]
+                    .as_str()
+                    .filter(|sha| oid(sha))
+                    .unwrap_or_default()
+                    .into();
+            }
+            return Ok(Inspection::Existing(candidate, number, url));
         }
         if !prs.is_empty() {
             return Err(ChangeRequestError::Decode.to_string());
@@ -319,6 +482,22 @@ impl CreateChangeRequests {
                     json!({"sha":&sha[..12], "oid":sha, "title":title, "parentOids":parents});
                 if sha.eq_ignore_ascii_case(&candidate.head_oid) {
                     row["ref"] = json!(candidate.head);
+                }
+                if let Some(login) = commit["author"]["login"].as_str().filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 100
+                        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                }) {
+                    row["authorLogin"] = json!(login);
+                }
+                if let Some(time) = commit["commit"]["author"]["date"]
+                    .as_str()
+                    .filter(|s| s.len() <= 40)
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                {
+                    if time.timestamp() > 0 {
+                        row["authorAt"] = json!(time.timestamp());
+                    }
                 }
                 Some(row)
             })
@@ -462,7 +641,7 @@ fn same_repo(value: Option<&Value>, slug: &str) -> bool {
         .is_some_and(|actual| actual.eq_ignore_ascii_case(slug))
 }
 
-fn matching_pr(value: &Value, candidate: &Candidate) -> Option<String> {
+fn matching_pr(value: &Value, candidate: &Candidate) -> Option<(u64, String)> {
     let number = value["number"].as_u64().filter(|n| *n > 0)?;
     if value["head"]["ref"] != candidate.head
         || value["base"]["ref"] != candidate.base
@@ -475,7 +654,7 @@ fn matching_pr(value: &Value, candidate: &Candidate) -> Option<String> {
     value["html_url"]
         .as_str()
         .filter(|actual| actual.eq_ignore_ascii_case(&url))?;
-    Some(url)
+    Some((number, url))
 }
 
 async fn get(github: &GitHubCli, endpoint: String) -> Result<Value, String> {
@@ -532,6 +711,8 @@ mod tests {
         existing: AtomicBool,
         moved: AtomicBool,
         timeout: bool,
+        status_reads: AtomicUsize,
+        status_case: AtomicUsize,
     }
 
     impl GitHubFixture {
@@ -551,6 +732,28 @@ mod tests {
             }
             assert_eq!(req.program, "gh");
             assert!(req.cwd.is_none());
+            if req.args.get(1).map(String::as_str) == Some("graphql") {
+                assert!(req.args.iter().any(|a| a == "number=7"));
+                assert!(req.args.iter().any(|a| a.starts_with("query=query(")));
+                let ci = match self.status_case.load(Ordering::SeqCst) {
+                    5 => {
+                        json!({"commit":{"oid":self.base}, "state":"SUCCESS", "contexts":{"totalCount":1}})
+                    }
+                    3 => {
+                        json!({"commit":{"oid":self.head}, "state":"SUCCESS", "contexts":{"totalCount":1}})
+                    }
+                    _ => Value::Null,
+                };
+                let response = json!({"data":{"viewer":{"login":"tester"},"repository":{"pullRequest":{
+                    "headRefOid":self.head, "statusCheckRollup":ci
+                }}}});
+                return Ok(ProcessOutput {
+                    success: true,
+                    stdout: serde_json::to_vec(&response).unwrap(),
+                    stderr: vec![],
+                    stdout_truncated: false,
+                });
+            }
             assert!(
                 req.args
                     .windows(2)
@@ -570,6 +773,33 @@ mod tests {
                 }
                 self.existing.store(true, Ordering::SeqCst);
                 self.pr()
+            } else if endpoint == "repos/acme/example/pulls/7" {
+                assert!(req.args.windows(2).any(|a| a == ["--method", "GET"]));
+                assert!(req.stdin.is_none());
+                self.status_reads.fetch_add(1, Ordering::SeqCst);
+                let mut pr = self.pr();
+                pr["state"] = json!("open");
+                pr["merged"] = json!(false);
+                pr["mergeable"] = Value::Null;
+                pr["body"] = json!("never pass this private body to Lua");
+                match self.status_case.load(Ordering::SeqCst) {
+                    1 => pr["head"]["repo"]["full_name"] = json!("another/example"),
+                    2 => pr["base"]["sha"] = json!(self.head),
+                    3 => pr["mergeable"] = json!(false),
+                    4 => {
+                        pr["state"] = json!("closed");
+                        pr["merged"] = json!(true);
+                        pr["merged_at"] = json!("2026-12-18T12:00:00Z");
+                        pr["base"]["sha"] = json!(self.head);
+                    }
+                    6 => pr["head"]["sha"] = json!(self.base),
+                    7 => {
+                        pr["number"] = json!(8);
+                        pr["html_url"] = json!("https://github.com/acme/example/pull/8");
+                    }
+                    _ => {}
+                }
+                pr
             } else if endpoint == "repos/acme/example" {
                 json!({"full_name":"acme/example","default_branch":"main","archived":false})
             } else if endpoint.starts_with("repos/acme/example/pulls?") {
@@ -596,7 +826,8 @@ mod tests {
                 );
                 json!({"ahead_by":8, "commits":(0u32..8).map(|n| {
                     let sha = if n == 7 { self.head.clone() } else { format!("{n:040x}") };
-                    json!({"sha":sha, "commit":{"message":format!("Subject {n}\n\nNot shown")},
+                    json!({"sha":sha, "author":{"login":"fixture-user"},"commit":{"message":format!("Subject {n}\n\nNot shown"),
+                            "author":{"email":"private@example.invalid","date":"2026-12-18T12:00:00Z"}},
                         "parents":[{"sha":format!("{:040x}", n.saturating_sub(1))},
                             {"sha":self.base}, {"sha":self.base}, {"sha":"not-an-oid"}, {"sha":sha}]})
                 }).collect::<Vec<_>>()})
@@ -664,6 +895,8 @@ mod tests {
             existing: AtomicBool::new(false),
             moved: AtomicBool::new(false),
             timeout,
+            status_reads: AtomicUsize::new(0),
+            status_case: AtomicUsize::new(0),
         });
         let github = GitHubCli::with_runner(runner.clone());
         (folder, root, runner, github)
@@ -683,6 +916,9 @@ mod tests {
         assert_eq!(commits.last().unwrap()["title"], "Subject 2");
         assert_eq!(commits[0]["oid"], runner.head);
         assert_eq!(commits[0]["ref"], "feature/topic");
+        assert_eq!(commits[0]["authorLogin"], "fixture-user");
+        assert_eq!(commits[0]["authorAt"], 1_797_595_200_u64);
+        assert!(!commits[0].to_string().contains("private@example"));
         assert_eq!(
             commits[0]["parentOids"],
             json!([format!("{:040x}", 6), runner.base])
@@ -706,11 +942,13 @@ mod tests {
             lease.create(&github, "chat-a", token, get_root).await["state"],
             "unavailable"
         );
-        let existing = lease.prepare(&github, "chat-a", &root).await;
+        let mut existing = lease.prepare(&github, "chat-a", &root).await;
+        let receipt = existing.as_object_mut().unwrap().remove("receipt").unwrap();
+        assert!(uuid::Uuid::parse_str(receipt.as_str().unwrap()).is_ok());
         assert_eq!(
             existing,
             json!({"state":"existing", "url":"https://github.com/acme/example/pull/7",
-            "repo":"acme/example", "head":"feature/topic", "base":"main", "title":"Already open"})
+            "repo":"acme/example", "head":"feature/topic", "base":"main", "title":"Already open", "number":7})
         );
         assert_eq!(runner.posted.load(Ordering::SeqCst), 1);
     }
@@ -746,5 +984,71 @@ mod tests {
             "uncertain"
         );
         assert_eq!(runner.posted.load(Ordering::SeqCst), 1);
+    }
+    #[tokio::test]
+    async fn native_pr_status_displays_only_bound_truthful_state_and_never_posts() {
+        let (_folder, root, runner, github) = fixture(false);
+        let lease = CreateChangeRequests::default();
+        runner.existing.store(true, Ordering::SeqCst);
+        for (case, state) in [
+            (0, "verified"),
+            (1, "unavailable"),
+            (2, "unavailable"),
+            (3, "verified"),
+            (4, "verified"),
+            (5, "verified"),
+            (6, "unavailable"),
+            (7, "unavailable"),
+        ] {
+            runner.status_case.store(case, Ordering::SeqCst);
+            let prepared = lease.prepare(&github, "chat", &root).await;
+            let token = prepared["receipt"].as_str().unwrap();
+            let get_root = || async { Some(root.clone()) };
+            let before = runner.status_reads.load(Ordering::SeqCst);
+            assert_eq!(
+                lease
+                    .read_status(&github, "wrong-chat", token, get_root)
+                    .await["state"],
+                "unavailable"
+            );
+            assert_eq!(runner.status_reads.load(Ordering::SeqCst), before);
+            let actual = lease.read_status(&github, "chat", token, get_root).await;
+            assert_eq!(actual["state"], state, "case {case}, {actual}");
+            assert!(actual.get("body").is_none());
+            match case {
+                0 => {
+                    assert_eq!(actual["mergeability"], "unknown");
+                    assert_eq!(actual["ci"]["state"], "noChecks");
+                    assert_eq!(
+                        lease.read_status(&github, "chat", token, get_root).await["state"],
+                        "unavailable"
+                    );
+                }
+                3 => {
+                    assert_eq!(actual["mergeability"], "conflicting");
+                    assert_eq!(actual["ci"], json!({"state":"passed","totalCount":1}));
+                }
+                4 => {
+                    assert_eq!(actual["prState"], "merged");
+                    assert_eq!(actual["mergeability"], "unknown");
+                }
+                5 => assert_eq!(actual["ci"], json!({"state":"unknown"})),
+                _ => {}
+            }
+            assert_eq!(runner.status_reads.load(Ordering::SeqCst), before + 1);
+        }
+        let prepared = lease.prepare(&github, "chat", &root).await;
+        let before = runner.status_reads.load(Ordering::SeqCst);
+        let status = lease
+            .read_status(
+                &github,
+                "chat",
+                prepared["receipt"].as_str().unwrap(),
+                || async { Some(root.join("foreign-checkout")) },
+            )
+            .await;
+        assert_eq!(status["state"], "unavailable");
+        assert_eq!(runner.status_reads.load(Ordering::SeqCst), before);
+        assert_eq!(runner.posted.load(Ordering::SeqCst), 0);
     }
 }

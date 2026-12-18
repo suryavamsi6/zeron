@@ -7,6 +7,7 @@ function M.new(scope, request, publish, open)
 	local active = nil
 	local state = { stage = "idle" }
 	local token = nil
+	local receipt = nil
 
 	local function put(next_state)
 		state = next_state
@@ -20,6 +21,7 @@ function M.new(scope, request, publish, open)
 			active = key
 			generation += 1
 			token = nil
+			receipt = nil
 			put({ stage = "idle" })
 		end
 		return now
@@ -42,6 +44,49 @@ function M.new(scope, request, publish, open)
 		return nil
 	end
 
+	local function bind_status(reply, url)
+		local n = type(url) == "string" and tonumber(url:match("/pull/(%d+)$")) or nil
+		local r = reply.receipt
+		receipt = if n ~= nil and reply.number == n and type(r) == "string" and #r == 36
+			and r:match("^[%x-]+$") then r else nil
+		return n
+	end
+
+	local function refresh()
+		local now = sync()
+		if not now or now.disabled_reason or not receipt or state.status_refreshing then return end
+		local url = safe_url(state.repo, if state.result then state.result.url else state.existing)
+		if not url or not state.number then return end
+		local number = state.number
+		local ticket, key = generation, active
+		local waiting = table.clone(state)
+		waiting.status_refreshing = true
+		waiting.status_error = nil
+		put(waiting)
+		local function done(answer)
+			local latest = sync()
+			if not latest or latest.disabled_reason or key ~= active or generation ~= ticket then return end
+			local next_state = table.clone(state)
+			next_state.status_refreshing = nil
+			if type(answer) == "table" and answer.state == "verified"
+				and answer.number == number and safe_url(state.repo, answer.url) == url then
+				next_state.status = answer
+				next_state.status_error = nil
+			else
+				next_state.status = nil
+				next_state.status_error = if type(answer) == "table" and type(answer.reason) == "string" then answer.reason
+					else "GitHub did not confirm the current pull request status."
+			end
+			put(next_state)
+		end
+		local ok, promise = pcall(request, "chat.pr_status", { session = now.session, receipt = receipt })
+		if ok and promise then
+			promise:after(done, function() done(nil) end)
+		else
+			done(nil)
+		end
+	end
+
 	local function create()
 		local now = sync()
 		if not now or now.disabled_reason then return end
@@ -50,6 +95,7 @@ function M.new(scope, request, publish, open)
 		if not preparing and not submitting then return end
 		local params = { session = now.session, token = if submitting then token else nil }
 		token = nil
+		receipt = nil
 		generation += 1
 		local ticket, key = generation, active
 		busy(if preparing then "checking" else "submitting", if submitting then state else nil)
@@ -86,10 +132,12 @@ function M.new(scope, request, publish, open)
 					return
 				end
 				token = if answer.state == "ready" then answer.token else nil
+				local number = bind_status(answer, existing)
 				put({
 					stage = "ready", repo = answer.repo, head = answer.head, base = answer.base,
 					title = answer.title, ahead = answer.ahead, commits = answer.commits, existing = existing,
 					head_sha = answer.headOid, base_sha = answer.baseOid,
+					number = number, status_available = receipt ~= nil,
 				})
 				return
 			end
@@ -98,6 +146,8 @@ function M.new(scope, request, publish, open)
 				if url then
 					local done = table.clone(state)
 					done.stage = "created"
+					done.number = bind_status(answer, url)
+					done.status_available = receipt ~= nil
 					done.result = { url = url, existing = answer.state == "existing" }
 					put(done)
 					return
@@ -117,11 +167,13 @@ function M.new(scope, request, publish, open)
 	return {
 		sync = sync,
 		create = create,
+		refresh = refresh,
 		dismiss = function()
 			sync()
 			if state.stage == "submitting" then return end
 			generation += 1
 			token = nil
+			receipt = nil
 			put({ stage = "idle" })
 		end,
 		view = function()
@@ -158,6 +210,7 @@ function M.control(scope): Node
 		create = pr.create,
 		dismiss = pr.dismiss,
 		view = pr.view,
+		refresh = pr.refresh,
 	})
 
 end

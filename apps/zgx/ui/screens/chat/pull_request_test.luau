@@ -53,3 +53,39 @@ q.sync()
 q.create()
 assert(#calls == 7, "unavailable scope is never called")
 print("native PR controller: PASS")
+
+local receipt = "1b96370b-cf27-43e8-a7b6-1aa758c867be"
+local status_url = "https://github.com/acme/demo/pull/125"
+local function rec()
+	return {state="existing",repo="acme/demo",head="work",base="main",title="Fix",number=125,url=status_url,receipt=receipt}
+end
+scope = {key="return", session="return"}
+q.sync()
+q.refresh()
+assert(#calls == 7)
+q.create()
+calls[8].ok(rec())
+assert(view.number == 125 and view.receipt == nil and view.status_available and #calls == 8)
+q.refresh()
+q.refresh()
+assert(#calls == 9 and calls[9].op == "chat.pr_status")
+assert(calls[9].params.session == "return" and calls[9].params.receipt == receipt and calls[9].params.url == nil)
+calls[9].ok({state="verified",number=125,url=status_url,prState="open",mergeability="conflicting",ci={state="pending"}})
+assert(view.stage == "ready" and view.status.mergeability == "conflicting" and not view.status_refreshing)
+q.refresh()
+calls[10].ok({state="verified",number=125,url="https://github.com/acme/wrong/pull/125",prState="merged"})
+assert(view.status == nil and view.status_error ~= nil)
+q.refresh()
+scope = {key="different", session="different"}
+q.sync()
+calls[11].ok({state="verified",number=125,url=status_url,prState="merged"})
+assert(view.stage == "idle" and view.status == nil)
+q.refresh()
+assert(#calls == 11)
+q.create()
+local mismatch = rec()
+mismatch.number = 999
+calls[12].ok(mismatch)
+q.refresh()
+assert(#calls == 12 and not view.status_available)
+print("native read-only PR status controller: PASS")
