@@ -28,6 +28,7 @@ local Appshots = require("@app/screens/chat/appshots")
 local Carried = require("@app/screens/chat/carried")
 local ComposerAtoms = require("@ds/composer_atoms")
 local Completions = require("@app/screens/chat/completions")
+local PullRequest = require("@app/screens/chat/pull_request")
 
 local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 local Dock = require("@app/screens/chat/dock")
@@ -1087,10 +1088,35 @@ local function Composer(): Node
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
 	end, "main")
 
+	local function pr_scope(): any
+		local s = open()
+		if not s or not s.project or type(s.cwd) ~= "string" or s.cwd == "" then return nil end
+		local account = sessions.now:get()
+		local repository: string? = nil
+		for _, project in account.projects do
+			if project.id == s.project and project.device == s.device and project.git then
+				repository = project.github
+				break
+			end
+		end
+		-- An ordinary, unlinked Git project must not change composer geometry.
+		-- This is cached local project metadata, not an automatic GitHub lookup.
+		if not repository or repository == "" then return nil end
+		local here = account.here
+		local disabled = if not here or s.device ~= here then "Open this checkout on its own device to create a pull request."
+			elseif s.running then "Wait for the current run to finish." else nil
+		local active_branch = live_branch:get()
+		local branch_name = if active_branch.key:sub(1, #s.id + 1) == `{s.id}|` then active_branch.name else nil
+		local key = table.concat({ s.id, s.device or "", here or "", s.cwd, repository, branch_name or "", if s.running then "running" else "idle" }, "\0")
+		return { key = key, session = s.id, disabled_reason = disabled }
+	end
+	local pr_control = PullRequest.control(pr_scope)
+
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	local function composer(): Node
 		return ds.Composer {
 			dictation = dictation,
+			above_composer = pr_control,
 			on_sizes = function(sizes: ds.ComposerSizes)
 				composer_sizes:set(sizes)
 				if sizes.context == snap:peek() and sizes.ready and not sizes.settling then

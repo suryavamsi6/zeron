@@ -170,6 +170,7 @@ export type Props = {
 	narrow: (() -> boolean)?,
 	focus: State<number>?,
 	toolbar_id: string?,
+	above_composer: Node?,
 	drop_overlay: boolean?,
 	open_model: State<number>?,
 	model_open: State<boolean>?,
@@ -2356,7 +2357,7 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	local footer_size, deck_size, outer_size = ui.ref(), ui.ref(), ui.ref()
+	local footer_size, deck_size, outer_size, above_size = ui.ref(), ui.ref(), ui.ref(), ui.ref()
 	local body = ui.column {
 		w_full = true,
 		relative = true,
@@ -2457,10 +2458,13 @@ return ui.component(function(props: Props): Node
 		ui.effect(function()
 			local footer_h, deck_h, actual = footer_size.height, deck_size.height, outer_size.height
 			local context = if props.snap then props.snap:get() else 0
-			if footer_h == nil or deck_h == nil or not actual or actual <= 0 then
+			local above_h = if props.above_composer then above_size.height else 0
+			if footer_h == nil or deck_h == nil or above_h == nil or not actual or actual <= 0 then
 				return
 			end
-			local sizes: Sizes = { rest = rest:get() + footer_h + deck_h, target = target_h:get() + footer_h + deck_h,
+			-- Both the live height and the reserved tail must agree: the native card
+			-- lives inside the measured dock, never on top of the last message.
+			local sizes: Sizes = { rest = rest:get() + footer_h + deck_h + above_h, target = target_h:get() + footer_h + deck_h + above_h,
 				presented = actual, active = transition.active:get(), ready = ready:get(),
 				settling = transition.settling:get(), context = context }
 			local was = last
@@ -2478,6 +2482,7 @@ return ui.component(function(props: Props): Node
 		ref = outer_size,
 		w_full = true,
 		gap = 0,
+		if props.above_composer then ui.column { ref = above_size, w_full = true, min_w = 0, shrink = 0, props.above_composer } else nil,
 		body,
 		if cargo_lightbox then Lightbox.Host() else nil,
 	}
