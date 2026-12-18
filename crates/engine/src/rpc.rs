@@ -824,6 +824,7 @@ pub struct EngineRpc {
     previews: Option<zeron_preview::PreviewService>,
     change_requests: CheckoutChangeRequests,
     github: GitHubCli,
+    create_change_requests: crate::source_control::create::CreateChangeRequests,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -887,6 +888,7 @@ impl EngineRpc {
             previews: None,
             change_requests,
             github,
+            create_change_requests: Default::default(),
             diff_sync,
             uploads,
             agent_accounts,
@@ -1451,6 +1453,25 @@ impl EngineRpc {
             &data,
         )
         .map_err(refused)
+    }
+
+    async fn create_change_request_root(&self, chat_id: &str) -> Option<std::path::PathBuf> {
+        if crate::runner::is_cloud_platform() || self.sessions.turn_in_flight(chat_id) {
+            return None;
+        }
+        let chat = self.workspace.chat(chat_id).ok().flatten()?;
+        if chat.device_id != self.doc_host.device_id() || chat.archived
+            || chat.space_id.is_none() || chat.parent_chat_id.is_some() || chat.child_kind.is_some()
+        {
+            return None;
+        }
+        let target = zeron_proto::WorkspaceTarget {
+            chat_id: Some(chat_id.to_owned()),
+            space_id: None,
+            checkout_path: None,
+        };
+        let checkout = self.workspace_files.resolve_target(&target).await.ok()?;
+        std::fs::canonicalize(checkout.root).ok()
     }
 
     async fn change_request_root(&self, cwd: &str) -> Result<std::path::PathBuf, RpcError> {
@@ -4617,6 +4638,46 @@ impl RpcService for EngineRpc {
                         })
                         .boxed(),
                 ))
+            }
+            methods::PREPARE_CREATE_CHANGE_REQUEST | methods::CREATE_CHANGE_REQUEST => {
+                use crate::source_control::create::unavailable;
+                if !zeron_rpc::caller().is_local() || params.get("targetDeviceId").is_some() {
+                    return Err(RpcError::Failed("Open this chat on its own desktop to create a pull request".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P { chat_id: String, token: Option<String> }
+                let p: P = parse_params(params)?;
+                if p.chat_id.is_empty() || p.chat_id.len() > 256 {
+                    return Err(RpcError::BadParams("A chat is required".into()));
+                }
+                let reply = if method == methods::PREPARE_CREATE_CHANGE_REQUEST {
+                    let Some(root) = self.create_change_request_root(&p.chat_id).await else {
+                        return RpcReply::value(&unavailable("Open an idle local project chat to create a pull request."));
+                    };
+                    self.create_change_requests.prepare(&self.github, &p.chat_id, &root).await
+                } else {
+                    let token = p.token.as_deref().filter(|token| uuid::Uuid::parse_str(token).is_ok())
+                        .ok_or_else(|| RpcError::BadParams("A fresh pull request preview is required".into()))?;
+                    self.create_change_requests.create(&self.github, &p.chat_id, token,
+                        || self.create_change_request_root(&p.chat_id)).await
+                };
+                RpcReply::value(&reply)
+            }
+            methods::GET_CREATED_CHANGE_REQUEST_STATUS => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed("Open this chat on its own desktop to refresh the pull request".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct P { chat_id: String, receipt: String }
+                let p: P = parse_params(params)?;
+                if p.chat_id.is_empty() || p.chat_id.len() > 256 || uuid::Uuid::parse_str(&p.receipt).is_err() {
+                    return Err(RpcError::BadParams("A pull request preview receipt is required".into()));
+                }
+                let status = self.create_change_requests.read_status(&self.github, &p.chat_id,
+                    &p.receipt, || self.create_change_request_root(&p.chat_id)).await;
+                RpcReply::value(&status)
             }
             methods::WATCH_CHECKOUT_CHANGE_REQUEST => {
                 let p: CheckoutChangeRequestParams = parse_params(params)?;

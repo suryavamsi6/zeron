@@ -1088,6 +1088,18 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         command(&text(&id), json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
+    host.async_action("chat.prepare_create_pr", |args| {
+        let allowed = crate::plugins::preview::refuse("chat.prepare_create_pr");
+        async move { allowed?; create_pr_rpc(args, PrAction::Prepare).await }
+    });
+    host.async_action("chat.create_pr", |args| {
+        let allowed = crate::plugins::preview::refuse("chat.create_pr");
+        async move { allowed?; create_pr_rpc(args, PrAction::Submit).await }
+    });
+    host.async_action("chat.pr_status", |args| {
+        let allowed = crate::plugins::preview::refuse("chat.pr_status");
+        async move { allowed?; create_pr_rpc(args, PrAction::Status).await }
+    });
     host.async_action("chat.native_child_control", |args| {
         let allowed = crate::plugins::preview::refuse("chat.native_child_control");
         async move {
@@ -4482,6 +4494,32 @@ fn queued_attachment(path: &str) -> Value {
         fields.push(("src", Value::from(path)));
     }
     Value::record(fields)
+}
+
+enum PrAction { Prepare, Submit, Status }
+
+async fn create_pr_rpc(args: Value, action: PrAction) -> Result<Value, String> {
+    let id = args.field("session").map(text).unwrap_or_default();
+    let chats = CHATS.with(Rc::clone);
+    let known_local = chats.chat(&id).is_some_and(|chat| {
+        chat["deviceId"].as_str().is_some_and(|device| {
+            !device.is_empty() && chats.here.borrow().as_deref() == Some(device)
+        })
+    });
+    if !known_local {
+        return Ok(json_value(json!({"state":"unavailable", "reason":"Open this chat on its own desktop."})));
+    }
+    let (method, params) = match action {
+        PrAction::Submit => ("CreateChangeRequest", json!({"chatId":id,"token":args.field("token").map(text)})),
+        PrAction::Prepare => ("PrepareCreateChangeRequest", json!({"chatId":id})),
+        PrAction::Status => ("GetCreatedChangeRequestStatus", json!({"chatId":id,"receipt":args.field("receipt").map(text)})),
+    };
+    match engine::get().call(method, params).await {
+        Ok(reply) => Ok(json_value(reply)),
+        Err(_) if matches!(action, PrAction::Submit) => Ok(json_value(json!({"state":"uncertain",
+            "reason":"The engine did not confirm creation. Check Pull requests on GitHub first."}))),
+        Err(_) => Ok(json_value(json!({"state":"unavailable", "reason":"Could not read this pull request. Check that the local engine is up to date."}))),
+    }
 }
 
 async fn native_child_control(args: Value) -> Result<Value, Outcome> {

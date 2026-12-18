@@ -250,3 +250,9 @@ The reported intermittent glitch has not been established as reproduced or
 fixed. Headless geometry and Linux captures do not verify macOS/Windows
 presentation, native IME or device-scale rendering. Existing broader-suite
 failures should be assessed separately from these composer checks.
+
+### Native pull request review
+
+A local chat in a GitHub-linked project with a checkout can review a pull request above its composer. This is native app UI, not a plugin. Review and confirmation are separate clicks; the app never commits, pushes, resolves conflicts, or merges here. The engine checks the checkout, the configured GitHub repository, the pushed branch, and the repository's default base before presenting the plan. GitHub authorization is still required. Existing PRs are opened on request rather than recreated. An explicit Refresh status action on an identified existing or newly created PR checks its state and available CI summary against the server-bound checkout and reviewed revisions. Unknown or stale state is not presented as a successful check, resolved conflict, or merge. The app does not poll.
+
+This card lives in the composer's measured `above_composer` flow, not an overlay or a plugin slot. Its height contributes to both the dock's presented and target sizes so the transcript can reserve room at its foot. When the focused chat changes, the review is discarded rather than being carried into a different pane or checkout.
