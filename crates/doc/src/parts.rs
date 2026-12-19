@@ -202,9 +202,12 @@ impl SubagentStatus {
         use zeron_proto::DoneStatus;
         // Match the Pi and OMP adapters' issued worker IDs. Other integrations keep
         // their existing classification of cancellations.
-        let worker = tool_id.strip_prefix("pi_worker_").or_else(||tool_id.strip_prefix("omp_worker_")).is_some_and(|id| {
-            id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
+        let worker = tool_id
+            .strip_prefix("pi_worker_")
+            .or_else(|| tool_id.strip_prefix("omp_worker_"))
+            .is_some_and(|id| {
+                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
         match status {
             DoneStatus::Errored => Self::Failed,
             DoneStatus::Interrupted if worker => Self::Interrupted,
