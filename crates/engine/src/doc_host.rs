@@ -4380,6 +4380,22 @@ impl DocHost {
         }
     }
 
+    pub(crate) fn check_edition_chat(
+        &self,
+        chat_id: &str,
+        requested: Option<HarnessId>,
+    ) -> Result<(), EngineError> {
+        if !zeron_proto::edition::OMP_ONLY {
+            return Ok(());
+        }
+        if !zeron_proto::edition::permits(self.harness_for(chat_id))
+            || requested.is_some_and(|id| !zeron_proto::edition::permits(id))
+        {
+            return Err(EngineError::Other(zeron_proto::edition::UNAVAILABLE.into()));
+        }
+        Ok(())
+    }
+
     pub fn queue_command(
         &self,
         chat_id: &str,
@@ -4408,6 +4424,11 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        let requested = match &payload {
+            SessionCommandPayload::Run { request, .. } => request.harness,
+            _ => None,
+        };
+        self.check_edition_chat(chat_id, requested)?;
         tracing::debug!(target: "first_word", chat = %chat_id, "queue command");
         let handle = self.open(chat_id)?;
         if matches!(
@@ -4513,6 +4534,7 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<zeron_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
+        self.check_edition_chat(chat_id, config.as_ref().map(|c| c.harness))?;
         let handle = self.open(chat_id)?;
         let id = new_id();
         let item = QueuedMessage {
@@ -4923,6 +4945,7 @@ impl DocHost {
     }
 
     pub async fn send_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
+        self.check_edition_chat(chat_id, None)?;
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
                 "device {} does not host chat {chat_id}",
@@ -4964,6 +4987,7 @@ impl DocHost {
     }
 
     pub async fn steer_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
+        self.check_edition_chat(chat_id, None)?;
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
                 "device {} does not host chat {chat_id}",
@@ -5024,6 +5048,7 @@ impl DocHost {
     }
 
     pub async fn drain_queue(&self, handle: &Arc<ChatDocHandle>) {
+        if self.check_edition_chat(&handle.chat_id, None).is_err() { return; }
         let Some(_dispatch) = self.dispatch_guard() else {
             return;
         };
@@ -5517,6 +5542,7 @@ impl DocHost {
     }
 
     pub fn retry_delivery(&self, chat_id: &str) -> Result<(), EngineError> {
+        self.check_edition_chat(chat_id, None)?;
         self.retry_delivery_within(chat_id, 0)
     }
 
@@ -6546,6 +6572,11 @@ impl DocHost {
         entry: &SessionCommandEntry,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
+        let requested = match &entry.payload {
+            SessionCommandPayload::Run { request, .. } => request.harness,
+            _ => None,
+        };
+        self.check_edition_chat(chat_id, requested)?;
         if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
             let (prompt, attachments) = match &entry.payload {
                 SessionCommandPayload::Run { request, .. } => {

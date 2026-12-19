@@ -59,6 +59,13 @@ pub fn complete_if_needed(argv: &[String]) -> Result<Option<PathBuf>, Failed> {
     if zeron_update::windows_version_files_complete(&version_dir) {
         return Ok(Some(version_dir));
     }
+    if zeron_proto::edition::OMP_ONLY {
+        let message = "Zeron OMP could not verify its bundled files. Reinstall from the Zeron OMP Setup or extract the entire portable package into a fresh folder.";
+        if argv.get(1).is_none_or(|arg| arg.starts_with("--") || arg.starts_with("zeron:")) {
+            show_missing_files(message);
+        }
+        return Err(Failed(message.into()));
+    }
     if !windows::is_managed(&directory.join("zeron.exe")) {
         return Ok(None);
     }

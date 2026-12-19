@@ -131,7 +131,13 @@ use zgx_desktop::{
 };
 use zgx_script::{ScriptHost, Shared, Value};
 
-const APP_ID: &str = if cfg!(feature = "beta") { "zeron" } else { "zeron-zgx" };
+const APP_ID: &str = if zeron_proto::edition::OMP_ONLY {
+    "zeron-omp"
+} else if cfg!(feature = "beta") {
+    "zeron"
+} else {
+    "zeron-zgx"
+};
 
 const ONBOARDING_SIZE: (f64, f64) = (680., 500.);
 
@@ -177,7 +183,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut open_url = None;
     zeron_update::set_app_version(about::APP_VERSION);
     #[cfg(feature = "beta")]
-    zeron_update::set_app_follows_channels();
+    if !zeron_proto::edition::OMP_ONLY {
+        zeron_update::set_app_follows_channels();
+    }
     if is_verify_package_command(&argv) {
         return verify_packaged_resources();
     }
@@ -578,6 +586,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         });
     }
     host.shared("platform", std::env::consts::OS);
+    host.shared("edition.omp_only", zeron_proto::edition::OMP_ONLY);
     if let Ok(step) = std::env::var("ZERON_ZGX_STEP") {
         host.shared("onboarding.start", step.as_str());
     }
@@ -673,7 +682,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         auth::install(cx, &host);
         agents::install(&host);
         mcp::install(&host);
-        acp_registry::install(cx, &host);
+        if !zeron_proto::edition::OMP_ONLY {
+            acp_registry::install(cx, &host);
+        }
         github::install(cx, &host);
         cloud::install(cx, &host);
         sessions::install(cx, &host);
@@ -685,7 +696,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         appshots::install(cx, &host);
         terminal::install(cx, &host);
         session_home::install(&host);
-        engine_update::install(cx, &host);
+        if !zeron_proto::edition::OMP_ONLY {
+            engine_update::install(cx, &host);
+        }
         chat::install(cx, &host);
         dictation::install(cx, &host);
         visuals::install(cx, &host);

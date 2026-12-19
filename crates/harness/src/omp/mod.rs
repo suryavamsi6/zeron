@@ -3,7 +3,7 @@ pub(crate) mod sessions;
 mod workers;
 
 use crate::{
-    Harness, HarnessError, RunControls,
+    Harness, HarnessError, NativeChildOperation, NativeChildRequest, RunControls, TurnControl,
     pi::{
         CONFIGURE_TIMEOUT, Launch, Process, STATE_QUERY_TIMEOUT,
         normalize::{Normalizer, string},
@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use futures::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -22,9 +22,12 @@ use tokio::sync::mpsc;
 use zeron_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 
 const LABEL: &str = "Oh My Pi";
+const MIN_WORKER_CONTROL_VERSION: semver::Version = semver::Version::new(19, 8, 3);
+const MAX_WORKER_REQUESTS: usize = 16;
+const WORKER_REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const MIN_VERSION: semver::Version = semver::Version::new(18, 11, 0);
 const INPUT_LIMIT: usize = 64 * 1024 * 1024;
-const FORM_NOTICE: &str = "\nOh My Pi asked a question that Zeron cannot show yet. The form's default answers were used.\n";
+const FORM_NOTICE: &str = "\nOh My Pi requested a form Zeron can't display. Zeron cancelled the request without sending answers. Open the Oh My Pi terminal to answer the form.\n";
 
 pub struct OmpHarness {
     models_cache: crate::catalog::Catalog,
@@ -368,6 +371,11 @@ impl Harness for OmpHarness {
             args.extend(["--model".into(), model.into()]);
         }
         args.extend(crate::pi::append_system_prompt_args(&request));
+        // OMP's ready frame advertises transport features, not worker controls.
+        // Use the same version probe as launch and fail closed on unknown versions.
+        let worker_controls = !request.disable_native_subagents
+            && self.resolve_executable().ok().and_then(|path| crate::executable::binary_version(&path))
+                .is_some_and(|version| version >= MIN_WORKER_CONTROL_VERSION);
         let process = self.spawn(
             Path::new(&request.cwd),
             &args,
@@ -379,6 +387,8 @@ impl Harness for OmpHarness {
         let kill_grace = self.kill_grace;
         let interrupt_grace = self.interrupt_grace;
         tokio::spawn(async move {
+            let turn_control = controls.turn.clone();
+            let (worker_tx, mut worker_rx) = mpsc::channel(MAX_WORKER_REQUESTS);
             let mut runner = Runner {
                 store,
                 process,
@@ -387,6 +397,10 @@ impl Harness for OmpHarness {
                 norm: Normalizer::for_omp(LABEL),
                 workers: Default::default(),
                 watching_workers: false,
+                worker_tx: worker_controls.then_some(worker_tx),
+                worker_pending: HashMap::new(),
+                worker_visible: HashSet::new(),
+                turn_control,
                 active: true,
                 interrupted: false,
                 initial_pending: true,
@@ -414,13 +428,18 @@ impl Harness for OmpHarness {
             runner.process.dialogs.input = Some(std::sync::Arc::from(request_input));
             let consumer = runner.tx.clone();
             let result = tokio::select! {
-                result=runner.run(&mut steering)=>result,
+                result=runner.run(&mut steering, &mut worker_rx)=>result,
                 _=interrupt.cancelled()=>{ runner.interrupt(interrupt_grace).await; Ok(()) },
                 _=consumer.closed()=>Ok(()),
             };
             if let Err(error) = result {
                 runner.norm.error = Some(runner.process.failure_message(error).await);
             }
+            runner.worker_tx = None;
+            for key in runner.worker_visible.drain() {
+                runner.turn_control.set_native_child_running(&key, false);
+            }
+            runner.worker_pending.clear();
             for event in runner.workers.disconnect() {
                 let _ = runner.emit(event).await;
             }
@@ -441,6 +460,10 @@ struct Runner {
     norm: Normalizer,
     workers: workers::Workers,
     watching_workers: bool,
+    worker_tx: Option<mpsc::Sender<NativeChildRequest>>,
+    worker_pending: HashMap<String, PendingWorker>,
+    worker_visible: HashSet<String>,
+    turn_control: TurnControl,
     active: bool,
     interrupted: bool,
     initial_pending: bool,
@@ -457,7 +480,70 @@ struct Runner {
     input_limit: usize,
     parked: Option<String>,
 }
+struct PendingWorker {
+    command: &'static str,
+    deadline: tokio::time::Instant,
+    response: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
 impl Runner {
+    fn sync_worker_controls(&mut self) {
+        if self.worker_tx.is_none() {
+            return;
+        }
+        let next: HashSet<String> = self.workers.controllable_keys().map(str::to_owned).collect();
+        for key in self.worker_visible.difference(&next) {
+            self.turn_control.set_native_child_running(key, false);
+        }
+        for key in next.difference(&self.worker_visible) {
+            self.turn_control.set_native_child_running(key, true);
+        }
+        self.worker_visible = next;
+    }
+
+    fn request_worker_control(&mut self, request: NativeChildRequest) {
+        let NativeChildRequest { child, operation, response } = request;
+        if response.is_closed() {
+            return;
+        }
+        let dispatch = || {
+            if self.worker_tx.is_none() || !self.watching_workers {
+                return Err("This Oh My Pi runtime does not support worker controls".to_owned());
+            }
+            let id = self.workers.control_target(&child)
+                .ok_or_else(|| "This worker is no longer active".to_owned())?;
+            if self.worker_pending.len() >= MAX_WORKER_REQUESTS {
+                return Err("Oh My Pi worker controls are busy".to_owned());
+            }
+            let (command, payload) = match operation {
+                NativeChildOperation::Interrupt => ("cancel_subagent", json!({"type":"cancel_subagent","subagentId":id})),
+                NativeChildOperation::Steer(message) if !message.trim().is_empty() && message.len() <= 8_000 =>
+                    ("steer_subagent", json!({"type":"steer_subagent","subagentId":id,"message":message})),
+                NativeChildOperation::Steer(_) => return Err("Invalid worker message".to_owned()),
+            };
+            let request_id = self.process.transport.client.request(payload).map_err(|error| error.to_string())?;
+            Ok((request_id, command))
+        };
+        match dispatch() {
+            Ok((id, command)) => {
+                self.worker_pending.insert(id, PendingWorker {
+                    command, deadline: tokio::time::Instant::now() + WORKER_REQUEST_TIMEOUT, response,
+                });
+            }
+            Err(error) => { let _ = response.send(Err(error)); }
+        }
+    }
+
+    fn expire_worker_controls(&mut self) {
+        let now = tokio::time::Instant::now();
+        let expired: Vec<_> = self.worker_pending.iter().filter(|(_, p)| p.deadline <= now || p.response.is_closed())
+            .map(|(id, _)| id.clone()).collect();
+        for id in expired {
+            if let Some(pending) = self.worker_pending.remove(&id) {
+                let _ = pending.response.send(Err("Oh My Pi did not acknowledge the worker action; check the transcript".into()));
+            }
+        }
+    }
+
     async fn emit(&self, event: AgentEvent) -> Result<(), HarnessError> {
         self.tx
             .send(Ok(event))
@@ -543,7 +629,7 @@ impl Runner {
     }
     /// Subagents are an optional OMP capability, independent of protocol v2.
     /// Use the already authenticated session transport; never open a worker-
-    /// supplied path, load another session or issue a worker control command.
+    /// supplied path or load another session.
     async fn watch_workers(&mut self, backlog: &mut Vec<Value>) -> Result<(), HarnessError> {
         if self.request.disable_native_subagents {
             return Ok(());
@@ -562,6 +648,9 @@ impl Runner {
             return Ok(());
         }
         self.watching_workers = true;
+        if let Some(tx) = self.worker_tx.clone() {
+            self.turn_control.enable_native_children(tx);
+        }
         let Ok(Ok(roster)) = tokio::time::timeout_at(
             end,
             self.process.query(json!({"type":"get_subagents"}), backlog),
@@ -595,6 +684,7 @@ impl Runner {
                 continue;
             }
             let start = self.workers.start(&self.session, worker);
+            self.sync_worker_controls();
             if start.is_empty() {
                 continue;
             }
@@ -698,6 +788,7 @@ impl Runner {
     async fn run(
         &mut self,
         steering: &mut mpsc::Receiver<crate::SteerMessage>,
+        worker_rx: &mut mpsc::Receiver<NativeChildRequest>,
     ) -> Result<(), HarnessError> {
         let mut backlog = vec![];
         let state = tokio::time::timeout(Duration::from_secs(120), self.bootstrap(&mut backlog))
@@ -776,14 +867,20 @@ impl Runner {
                 self.deliveries.push_back(id);
                 self.barrier = None;
             }
-            if !self.active && !open && self.queued.is_empty() {
+            self.expire_worker_controls();
+            if !self.active && !open && self.queued.is_empty() && self.worker_pending.is_empty() {
                 return Ok(());
             }
             let deadline = self
                 .barrier
                 .as_ref()
                 .map_or_else(tokio::time::Instant::now, |(_, deadline)| *deadline);
+            let worker_deadline = self.worker_pending.values().map(|p| p.deadline).min();
             tokio::select! {
+                child=worker_rx.recv(),if self.worker_tx.is_some()=>{
+                    if let Some(child) = child { self.request_worker_control(child); }
+                },
+                _=tokio::time::sleep_until(worker_deadline.unwrap_or(deadline)),if worker_deadline.is_some()=>{},
                 incoming=self.process.next()=>self.frame(incoming?).await?,
                 steer=steering.recv(),if open=>match steer {Some(steer)=>self.queued.push_back(steer),None=>open=false},
                 _=tokio::time::sleep_until(deadline),if self.barrier.is_some()=>{
@@ -899,7 +996,9 @@ impl Runner {
         match string(&frame, "type") {
             "subagent_lifecycle" | "subagent_progress" | "subagent_event" => {
                 if self.watching_workers {
-                    for event in self.workers.observe(&self.session, &frame) {
+                    let events = self.workers.observe(&self.session, &frame);
+                    self.sync_worker_controls();
+                    for event in events {
                         self.emit(event).await?;
                     }
                 }
@@ -962,6 +1061,19 @@ impl Runner {
                     )));
                 }
                 let id = string(&frame, "id").to_owned();
+                if let Some(pending) = self.worker_pending.remove(&id) {
+                    let response = if frame["command"] != pending.command {
+                        Err("Oh My Pi returned a mismatched worker acknowledgment".into())
+                    } else if frame["success"] != true {
+                        Err("Oh My Pi rejected the worker operation".into())
+                    } else if pending.command == "cancel_subagent" && frame["data"]["cancelled"] != true {
+                        Err("This worker is no longer running".into())
+                    } else {
+                        Ok(())
+                    };
+                    let _ = pending.response.send(response);
+                    return Ok(());
+                }
                 if self
                     .barrier
                     .as_ref()

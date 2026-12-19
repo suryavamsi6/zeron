@@ -1,6 +1,7 @@
 -- A session's page: its conversation, virtualized (ds/transcript), a reply streaming into it in place, and room at its foot for the composer, which docks there (s
 
 local ds = require("@ds")
+local Edition = require("@app/screens/chat/edition")
 local T = require("@ds/transcript")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
@@ -255,7 +256,7 @@ local function Session(id: Id?): Node
 						end, store.messages),
 						on_retry = function(message: string)
 							local s = which()
-							if s then
+							if s and not Edition.archived(store.catalog:peek(), store.session:peek()) then
 								store.retry(s, message)
 							end
 						end,

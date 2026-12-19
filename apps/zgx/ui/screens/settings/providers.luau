@@ -10,6 +10,7 @@ local sessions = require("@account/sessions")
 local visits = require("@app/screens/settings/visits")
 local prefs = require("@app/screens/settings/prefs")
 local registry = require("@account/registry")
+local Edition = require("@app/screens/chat/edition")
 local add_agent = require("@app/screens/settings/add_agent")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
@@ -166,6 +167,9 @@ end
 
 local view = ui.state("settings_providers_view", "agents")
 local function go(v: string)
+	if Edition.enabled() and v ~= "agents" then
+		return
+	end
 	local id = string.match(v, "^agent:(.+)$")
 	if id then
 		add_agent.visit(id)
@@ -561,7 +565,9 @@ local function more(): Node
 					ui.show(function()
 						return #list:get() > 0
 					end, settings_rule()),
-					ds.Settings.Row {
+					ui.show(function(): boolean
+						return not Edition.enabled()
+					end, ds.Settings.Row {
 						label = ui.t("settings.providers.add.row_label"),
 						description = function(): string
 							local n = others()
@@ -573,7 +579,7 @@ local function more(): Node
 						on_click = function()
 							go("add")
 						end,
-					},
+					}),
 				},
 			},
 		}
@@ -954,6 +960,9 @@ local function agents_page(): Node
 end
 
 local function page_for(v: string): Node
+	if Edition.enabled() then
+		return agents_page()
+	end
 	if v == "add" then
 		return add_agent.registry_page(nav)
 	elseif v == "own" then

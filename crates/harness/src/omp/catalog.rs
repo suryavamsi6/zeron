@@ -116,24 +116,78 @@ fn thinking_option() -> Vec<ModelOption> {
     }]
 }
 pub(super) fn commands(data: &Value) -> Vec<SlashCommand> {
-    data["commands"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            Some(SlashCommand {
-                name: v["name"].as_str()?.into(),
-                description: v["description"].as_str().unwrap_or("").into(),
-                input_hint: v["input"]["hint"].as_str().map(str::to_owned),
-            })
-        })
-        .collect()
+    let Some(commands) = data["commands"].as_array() else {
+        return Vec::new();
+    };
+    // The desktop accepts a single slash-command token. Reserve canonical
+    // names first; an alias must not shadow a real command or another alias.
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    for command in commands {
+        let Some(name) = command["name"].as_str() else {
+            continue;
+        };
+        if seen.insert(name) {
+            let subcommands = command["subcommands"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item["name"].as_str().filter(|name| valid_alias(name)))
+                .take(8)
+                .collect::<Vec<_>>();
+            rows.push(SlashCommand {
+                name: name.into(),
+                description: command["description"].as_str().unwrap_or("").into(),
+                input_hint: command["input"]["hint"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| (!subcommands.is_empty()).then(|| subcommands.join(" | "))),
+            });
+        }
+    }
+    for command in commands {
+        let Some(name) = command["name"].as_str() else {
+            continue;
+        };
+        for alias in command["aliases"].as_array().into_iter().flatten() {
+            let Some(alias) = alias.as_str().filter(|alias| valid_alias(alias)) else {
+                continue;
+            };
+            if seen.insert(alias) {
+                rows.push(SlashCommand {
+                    name: alias.into(),
+                    description: format!("Alias for /{name}"),
+                    input_hint: command["input"]["hint"].as_str().map(str::to_owned),
+                });
+            }
+        }
+    }
+    rows
+}
+
+fn valid_alias(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':' | b'.'))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn omp_catalog_preserves_aliases_and_surfaces_subcommands_without_shadowing() {
+        let rows = commands(&json!({"commands":[
+            {"name":"compact","source":"builtin","aliases":["c","new","not a token"],"subcommands":[{"name":"auto"},{"name":"manual"}]},
+            {"name":"new","source":"builtin","aliases":["c"],"input":{"hint":"title"}}
+        ]}));
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["compact", "new", "c"]);
+        assert_eq!(rows[0].input_hint.as_deref(), Some("auto | manual"));
+        assert_eq!(rows[1].input_hint.as_deref(), Some("title"));
+        assert_eq!(rows[2].description, "Alias for /compact");
+        assert!(commands(&json!({})).is_empty());
+    }
 
     #[test]
     fn models_keep_provider_ids_levels_and_the_thinking_toggle() {

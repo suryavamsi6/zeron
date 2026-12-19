@@ -716,6 +716,7 @@ impl HarnessRegistry {
 
     pub fn register(&self, harness: Arc<dyn Harness>) {
         let id = harness.id();
+        if !zeron_proto::edition::permits(id) { return; }
         if self.slots().insert(id, Slot::Ready(harness)).is_none() {
             self.order().push(id);
         }
@@ -728,6 +729,7 @@ impl HarnessRegistry {
         factory: Factory,
     ) {
         let id = descriptor.id;
+        if !zeron_proto::edition::permits(id) { return; }
         if self
             .slots()
             .insert(
@@ -745,6 +747,7 @@ impl HarnessRegistry {
     }
 
     pub fn register_registry_agent(&self, record: &zeron_harness::acp_registry::Record) {
+        if zeron_proto::edition::OMP_ONLY { return; }
         let Some(agent) = zeron_proto::RegistryAgent::new(&record.id) else {
             return;
         };
@@ -800,6 +803,9 @@ impl HarnessRegistry {
     }
 
     pub fn resolve(&self, id: HarnessId) -> Result<Arc<dyn Harness>, HarnessError> {
+        if !zeron_proto::edition::permits(id) {
+            return Err(HarnessError::NotInstalled(zeron_proto::edition::UNAVAILABLE.into()));
+        }
         let mut slots = self.slots();
         match slots.get(&id) {
             Some(Slot::Ready(harness)) => Ok(harness.clone()),
@@ -870,11 +876,41 @@ pub fn default_registry() -> HarnessRegistry {
 }
 
 pub fn registry_for_platform(platform: &str) -> HarnessRegistry {
+    if zeron_proto::edition::OMP_ONLY {
+        let registry = HarnessRegistry::new();
+        if platform != zeron_proto::CLOUD_PLATFORM {
+            zeron_harness::shell_env::prewarm();
+            register_omp(&registry);
+        }
+        return registry;
+    }
     let registry = full_registry();
     if platform == zeron_proto::CLOUD_PLATFORM {
         registry.retain(|id| id == HarnessId::Mock || CLOUD_HARNESS_IDS.contains(&id));
     }
     registry
+}
+
+fn register_omp(registry: &HarnessRegistry) {
+    registry.register_lazy(
+        HarnessDescriptor {
+            icon: None,
+            probe_inconclusive: false,
+            probe_retry_after_ms: None,
+            id: HarnessId::Omp,
+            name: "Oh My Pi".into(),
+            supports_steering: true,
+            steering_mode: SteeringMode::StepBoundary,
+            reasoning_levels: Vec::new(),
+            installed: true,
+            can_install: false,
+            enabled: None,
+            access_modes: vec![AccessMode::FullAccess],
+            supports_plan: false,
+        },
+        Box::new(|| zeron_harness::OmpHarness::new().installed()),
+        Box::new(|| Ok(Arc::new(zeron_harness::OmpHarness::new()) as Arc<dyn Harness>)),
+    );
 }
 
 fn full_registry() -> HarnessRegistry {
@@ -1101,25 +1137,7 @@ fn full_registry() -> HarnessRegistry {
         Box::new(|| zeron_harness::PiHarness::new().installed()),
         Box::new(|| Ok(Arc::new(zeron_harness::PiHarness::new()) as Arc<dyn Harness>)),
     );
-    registry.register_lazy(
-        HarnessDescriptor {
-            icon: None,
-            probe_inconclusive: false,
-            probe_retry_after_ms: None,
-            id: HarnessId::Omp,
-            name: "Oh My Pi".into(),
-            supports_steering: true,
-            steering_mode: SteeringMode::StepBoundary,
-            reasoning_levels: Vec::new(),
-            installed: true,
-            can_install: false,
-            enabled: None,
-            access_modes: vec![AccessMode::FullAccess],
-            supports_plan: false,
-        },
-        Box::new(|| zeron_harness::OmpHarness::new().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::OmpHarness::new()) as Arc<dyn Harness>)),
-    );
+    register_omp(&registry);
     registry.register_lazy(
         HarnessDescriptor {
             icon: None,
@@ -1272,6 +1290,18 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(feature = "omp-only")]
+    fn edition_only_registers_local_oh_my_pi() {
+        let registry = registry_for_platform("windows");
+        assert_eq!(registry.registered(), vec![HarnessId::Omp]);
+        assert!(registry.resolve(HarnessId::Omp).is_ok());
+        assert!(registry.resolve(HarnessId::Codex).is_err());
+        assert!(registry.resolve(HarnessId::Pi).is_err());
+        assert!(registry_for_platform(zeron_proto::CLOUD_PLATFORM).descriptors().is_empty());
+    }
+
+    #[cfg(not(feature = "omp-only"))]
     #[test]
     fn default_registry_lists_mock_claude_codex_and_grok_slots() {
         let registry = default_registry();

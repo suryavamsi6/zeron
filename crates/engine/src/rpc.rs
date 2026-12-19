@@ -3275,6 +3275,40 @@ impl EngineRpc {
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let mut params = self.agent_gate(method, params)?;
+        if zeron_proto::edition::OMP_ONLY {
+            if method == methods::LIST_AGENT_ACCOUNTS {
+                // OMP owns its provider credentials; don't even probe another CLI.
+                return RpcReply::value(&zeron_proto::AgentAccountsSnapshot::default());
+            }
+            if method == methods::LIST_HARNESSES
+                && params.get("targetDeviceId").and_then(|v| v.as_str())
+                    .is_some_and(|target| !target.is_empty() && target != self.doc_host.device_id())
+            {
+                // An ordinary remote engine is not an additional edition provider.
+                return RpcReply::value(&Vec::<crate::registry::HarnessDescriptor>::new());
+            }
+            if crate::acp_registry::handles(method)
+                || crate::cloud_accounts::handles(method)
+                || voice_remote::handles(method)
+                || matches!(method, methods::ADD_AGENT_API_KEY | methods::RELAY_AGENT_LOGIN_CALLBACK
+                    | methods::CONSUME_CODEX_RESET_CREDIT | methods::VAULT_CONNECT_CLAUDE
+                    | methods::VAULT_CONNECT_CODEX | methods::VAULT_PUT_API_KEY
+                    | methods::VAULT_AUTHORIZE | methods::VAULT_DISCONNECT | methods::VAULT_REVOKE_DEVICE
+                    | methods::CLOUD_SESSIONS | methods::CLOUD_SESSION_WAKE | methods::CLOUD_SESSION_RETRY
+                    | methods::APPLY_UPDATE | methods::UPDATE_STATUS)
+                || params.get("harness").and_then(|v| v.as_str()).is_some_and(|id| id != "omp")
+            {
+                return Err(RpcError::Failed(zeron_proto::edition::UNAVAILABLE.into()));
+            }
+            // These paths can deliver a turn to a legacy remote engine before
+            // the local registry is consulted; check the stored chat as well.
+            if matches!(method, methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE | methods::WARM_START)
+                && let Some(chat_id) = params.get("chatId").and_then(|v| v.as_str())
+            {
+                self.doc_host.check_edition_chat(chat_id, None)
+                    .map_err(|err| RpcError::Failed(err.to_string()))?;
+            }
+        }
         if method == methods::ADD_AGENT_API_KEY {
             match params.get("targetDeviceId") {
                 None | Some(serde_json::Value::Null) => {}
@@ -4487,6 +4521,22 @@ impl RpcService for EngineRpc {
             }
             methods::MUTATE => {
                 let p: MutateParams = parse_params(params)?;
+                if zeron_proto::edition::OMP_ONLY {
+                    match &p {
+                        MutateParams::CreateChat { config, cloud, device_id, .. } => {
+                            if config.as_ref().is_some_and(|c| !zeron_proto::edition::permits(c.harness))
+                                || *cloud
+                                || device_id.as_deref().is_some_and(|id| zeron_proto::is_cloud_device(id, ""))
+                            {
+                                return Err(RpcError::Failed(zeron_proto::edition::UNAVAILABLE.into()));
+                            }
+                        }
+                        MutateParams::SetChatConfig { chat_id, config } => self.doc_host
+                            .check_edition_chat(chat_id, Some(config.harness))
+                            .map_err(|err| RpcError::Failed(err.to_string()))?,
+                        _ => {}
+                    }
+                }
                 if let MutateParams::CreateChat {
                     chat_id,
                     space_id,

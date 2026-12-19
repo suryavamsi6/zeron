@@ -1,6 +1,7 @@
 --!strict
 
 local ds = require("@ds")
+local Edition = require("@app/screens/chat/edition")
 local Dictation = require("@app/screens/chat/dictation")
 local T = require("@ds/transcript")
 local lanes = require("@app/screens/chat/lanes")
@@ -713,6 +714,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end,
 		on_send = function(text: string)
+			if Edition.archived(store.catalog:peek(), view.session:peek()) then
+				return
+			end
 			if editing:peek() then
 				edits.finish("commit")
 				return
@@ -1064,7 +1068,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			return view.session:get()
 		end),
 		on_retry = function(message: string)
-			store.retry(chat, message)
+			if not Edition.archived(store.catalog:peek(), view.session:peek()) then
+				store.retry(chat, message)
+			end
 		end,
 		on_jump = if split
 			then function()
@@ -1167,7 +1173,12 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					hidden = function(): boolean
 						return split and focused_now()
 					end,
-					Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, data.split == true, if split then focused_now else nil, lane_draft, lane_atoms, dock_target), id = `lane-composer-{slot}` },
+					ui.show(function(): boolean
+						return not Edition.archived(store.catalog:get(), view.session:get())
+					end, Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, data.split == true, if split then focused_now else nil, lane_draft, lane_atoms, dock_target), id = `lane-composer-{slot}` }),
+					ui.show(function(): boolean
+						return Edition.archived(store.catalog:get(), view.session:get())
+					end, Edition.notice()),
 				},
 			}
 			if zone then

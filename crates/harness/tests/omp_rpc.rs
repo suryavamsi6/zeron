@@ -969,7 +969,7 @@ async fn a_crash_after_stdout_closes_still_reports_the_stderr_diagnostic() {
 }
 
 #[tokio::test]
-async fn an_auto_answered_form_leaves_a_notice_in_the_transcript() {
+async fn a_cancelled_unsupported_form_leaves_a_notice_in_the_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let events = collect_in(
         &harness().with_session_store(dir.path().join("index")),
@@ -979,7 +979,7 @@ async fn an_auto_answered_form_leaves_a_notice_in_the_transcript() {
     let transcript = text(&events);
     assert!(
         transcript.contains(
-            "\nOh My Pi asked a question that Zeron cannot show yet. The form's default answers were used.\n"
+            "\nOh My Pi requested a form Zeron can't display. Zeron cancelled the request without sending answers. Open the Oh My Pi terminal to answer the form.\n"
         ),
         "{transcript}"
     );
@@ -993,7 +993,8 @@ async fn an_auto_answered_form_leaves_a_notice_in_the_transcript() {
         })
         .expect("form reply notification");
     assert_eq!(reply["cancelled"], true, "{events:?}");
-    assert_eq!(reply["timedOut"], true, "{events:?}");
+    assert!(reply.get("timedOut").is_none(), "{events:?}");
+    assert!(reply.get("data").is_none(), "{events:?}");
     assert_eq!(dones(&events), vec![DoneStatus::Completed]);
 }
 
@@ -1162,4 +1163,52 @@ async fn absent_or_disabled_worker_support_preserves_the_parent_chat() {
         );
         assert_eq!(dir.path().join("worker-subscription").exists(), !disabled);
     }
+}
+
+#[tokio::test]
+async fn worker_controls_ack_only_the_live_worker_in_the_parent_rpc_session() {
+    use zeron_harness::{NativeChildOperation, NativeChildRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness().with_session_store(dir.path().join("index"));
+    let (c, _steer, interrupt) = controls();
+    let turn = c.turn.clone();
+    let mut stream = h.run(request(dir.path(), "worker-controls"), c).await.unwrap();
+    let mut keys = std::collections::HashMap::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while keys.len() < 2 {
+            if let AgentEvent::ToolCall { id, call: zeron_proto::ToolCall::Unknown { input: Some(input), .. } } = stream.next().await.unwrap().unwrap()
+                && let Some(worker) = input["workerId"].as_str()
+            {
+                keys.insert(worker.to_owned(), id);
+            }
+        }
+    }).await.unwrap();
+    let alfa = &keys["ControlAlfa"];
+    let beta = &keys["ControlBeta"];
+    assert!(turn.native_child(|key| key == "guessed-key").is_none());
+
+    async fn act(turn: &zeron_harness::TurnControl, key: &str, operation: NativeChildOperation) -> Result<(), String> {
+        let (child, sender) = turn.native_child(|candidate| candidate == key).unwrap();
+        let (response, answer) = oneshot::channel();
+        assert!(sender.send(NativeChildRequest { child, operation, response }).await.is_ok());
+        tokio::time::timeout(Duration::from_secs(5), answer).await.unwrap().unwrap()
+    }
+    act(&turn, alfa, NativeChildOperation::Steer("Check formatting".into())).await.unwrap();
+    assert!(act(&turn, beta, NativeChildOperation::Interrupt).await.is_err());
+    act(&turn, alfa, NativeChildOperation::Interrupt).await.unwrap();
+    assert!(turn.native_child(|key| key == alfa).is_none());
+    assert!(turn.native_child(|key| key == beta).is_some());
+    std::fs::write(dir.path().join("release-worker-controls"), "").unwrap();
+    let mut completed = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = stream.next().await {
+            if matches!(event.unwrap(), AgentEvent::Done { status: DoneStatus::Completed, .. }) {
+                completed = true;
+                break;
+            }
+        }
+    }).await.unwrap();
+    assert!(completed, "cancelling a child did not cancel the parent");
+    interrupt.cancel();
 }

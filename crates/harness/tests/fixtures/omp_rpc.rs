@@ -188,6 +188,13 @@ impl Run {
                 }
                 if text == "worker-demo" {
                     workers_demo();
+                } else if text == "worker-controls" {
+                    life("ControlAlfa", "batch-1", "started");
+                    life("ControlBeta", "batch-2", "started");
+                    while !Path::new("release-worker-controls").exists() && !self.abort.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    life("ControlBeta", "batch-2", "completed");
                 } else if text == "snapshot-demo" {
                     child(
                         "Existing",
@@ -305,7 +312,7 @@ impl Run {
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
-        println!("omp/18.11.1");
+        println!("omp/19.8.3");
         return;
     }
     if args.get(1).is_some_and(|a| a == "models") {
@@ -434,6 +441,22 @@ fn main() {
                 } else {
                     WATCHING.store(v["level"] == "events", Ordering::SeqCst);
                     response(&v, json!({"level":v["level"]}));
+                }
+            }
+            "steer_subagent" => {
+                assert_eq!(v["subagentId"], "ControlAlfa");
+                assert_eq!(v["message"], "Check formatting");
+                assert!(v["sessionFile"].is_null());
+                ack(&v);
+            }
+            "cancel_subagent" => {
+                assert!(v["sessionFile"].is_null());
+                if v["subagentId"] == "ControlAlfa" {
+                    life("ControlAlfa", "batch-1", "aborted");
+                    response(&v, json!({"cancelled":true}));
+                } else {
+                    assert_eq!(v["subagentId"], "ControlBeta");
+                    response(&v, json!({"cancelled":false}));
                 }
             }
             "get_subagents" => {

@@ -6,7 +6,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBuf {
-    if let Some(dir) = env("ZERON_DATA_DIR") {
+    if let Some(dir) = env(zeron_launch::DATA_DIR_ENV) {
         return PathBuf::from(dir);
     }
     #[cfg(windows)]
@@ -20,11 +20,14 @@ pub fn resolve_data_dir(mut env: impl FnMut(&str) -> Option<OsString>) -> PathBu
                     .map(|home| PathBuf::from(home).join("AppData").join("Local"))
             })
             .expect("LOCALAPPDATA and USERPROFILE not set; set ZERON_DATA_DIR");
-        local.join("Zeron")
+        local.join(if cfg!(feature = "omp-only") { "Zeron OMP" } else { "Zeron" })
     }
     #[cfg(not(windows))]
     {
         let home = PathBuf::from(env("HOME").expect("HOME not set"));
+        if cfg!(feature = "omp-only") {
+            return home.join(".zeron-omp");
+        }
         let dir = home.join(".zeron");
         if !dir.exists() {
             let old = home.join(".comet-native");
@@ -51,12 +54,12 @@ mod tests {
     #[test]
     fn explicit_data_dir_needs_no_home() {
         assert_eq!(
-            resolve(&[("ZERON_DATA_DIR", "custom data")]),
+            resolve(&[(zeron_launch::DATA_DIR_ENV, "custom data")]),
             PathBuf::from("custom data")
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "omp-only")))]
     #[test]
     fn explorer_launch_without_home_uses_local_app_data() {
         assert_eq!(
@@ -65,7 +68,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "omp-only")))]
     #[test]
     fn windows_profile_fallback_handles_unicode_and_apostrophes() {
         assert_eq!(
@@ -74,7 +77,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "omp-only")))]
     #[test]
     fn windows_default_does_not_depend_on_shell_home() {
         assert_eq!(

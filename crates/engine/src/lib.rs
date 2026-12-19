@@ -435,7 +435,9 @@ impl EngineCore {
             sessions.watch_sessions(),
             workspace.watch_chats(),
         );
-        acp_registry::start(data_dir, &registry);
+        if !zeron_proto::edition::OMP_ONLY {
+            acp_registry::start(data_dir, &registry);
+        }
         let harness_updates =
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
@@ -1121,40 +1123,42 @@ impl Engine {
         });
         tokio::task::yield_now().await;
         core.previews.start(projects, preview_signaling).await?;
-        let quiescent = core.update_quiescence(runner::is_cloud_platform());
-        core.harness_updates.set_compatibility_feed(format!(
-            "{}/releases/harness-compatibility.json",
-            config.edge_url.trim_end_matches('/')
-        ));
-        zeron_update::channel::set_data_dir(&config.data_dir);
-        let updater = zeron_update::Updater::spawn(config.edge_url.clone(), Some(quiescent));
-        updater.follow_wakes(zeron_sync::wake::subscribe());
-        let version_change_docs = core.doc_host.downgrade();
-        let version_change_registry = core.workspace.downgrade();
-        zeron_update::set_before_restart(move || {
-            let (Some(version_change_docs), Some(version_change_registry)) =
-                (version_change_docs.upgrade(), version_change_registry.upgrade())
-            else {
-                return;
-            };
-            version_change_docs.store().stop_snapshot_deltas();
-            version_change_registry.flush();
-            version_change_docs.prepare_for_version_change();
-        });
-        if let Some(mut token_changes) = edge
-            .as_ref()
-            .filter(|_| !runner::is_cloud_platform())
-            .and_then(EdgeConfig::token_changes)
-        {
-            let updater_for_tokens = updater.clone();
-            let wake = tokio::spawn(async move {
-                while token_changes.changed().await.is_ok() {
-                    updater_for_tokens.check_now();
-                }
+        if !zeron_proto::edition::OMP_ONLY {
+            let quiescent = core.update_quiescence(runner::is_cloud_platform());
+            core.harness_updates.set_compatibility_feed(format!(
+                "{}/releases/harness-compatibility.json",
+                config.edge_url.trim_end_matches('/')
+            ));
+            zeron_update::channel::set_data_dir(&config.data_dir);
+            let updater = zeron_update::Updater::spawn(config.edge_url.clone(), Some(quiescent));
+            updater.follow_wakes(zeron_sync::wake::subscribe());
+            let version_change_docs = core.doc_host.downgrade();
+            let version_change_registry = core.workspace.downgrade();
+            zeron_update::set_before_restart(move || {
+                let (Some(version_change_docs), Some(version_change_registry)) =
+                    (version_change_docs.upgrade(), version_change_registry.upgrade())
+                else {
+                    return;
+                };
+                version_change_docs.store().stop_snapshot_deltas();
+                version_change_registry.flush();
+                version_change_docs.prepare_for_version_change();
             });
-            core.set_updater_wake(wake);
+            if let Some(mut token_changes) = edge
+                .as_ref()
+                .filter(|_| !runner::is_cloud_platform())
+                .and_then(EdgeConfig::token_changes)
+            {
+                let updater_for_tokens = updater.clone();
+                let wake = tokio::spawn(async move {
+                    while token_changes.changed().await.is_ok() {
+                        updater_for_tokens.check_now();
+                    }
+                });
+                core.set_updater_wake(wake);
+            }
+            core.set_updater(updater);
         }
-        core.set_updater(updater);
         tracing::info!(device_id = %core.device_id, "engine core assembled");
         if !runner::is_cloud_platform() {
             zeron_harness::acp::prewarm_managed_adapters();

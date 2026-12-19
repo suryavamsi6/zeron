@@ -1,3 +1,7 @@
+/// Keep side-by-side OMP edition binaries on a separate installation state and engine port.
+pub const DATA_DIR_ENV: &str = if cfg!(feature = "omp-only") { "ZERON_OMP_DATA_DIR" } else { "ZERON_DATA_DIR" };
+pub const IPC_PORT_ENV: &str = if cfg!(feature = "omp-only") { "ZERON_OMP_IPC_PORT" } else { "ZERON_IPC_PORT" };
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -74,8 +78,8 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
     command
         .env(MANAGED_ENV, "1")
         .env(APP_ENV, app_path(app_exe))
-        .env("ZERON_DATA_DIR", &config.data_dir)
-        .env("ZERON_IPC_PORT", config.ipc_port.to_string())
+        .env(DATA_DIR_ENV, &config.data_dir)
+        .env(IPC_PORT_ENV, config.ipc_port.to_string())
         .env("ZERON_EDGE_URL", &config.edge_url)
         .env(
             "ZERON_WORKOS_CLIENT_ID",

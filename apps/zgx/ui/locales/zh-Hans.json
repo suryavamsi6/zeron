@@ -3253,6 +3253,7 @@
       "edit_unavailable": "暂时无法编辑该消息",
       "couldnt_stop_task": "无法停止该进程",
       "commands_or_skills": "命令或技能",
+      "omp_archived": "此聊天在 Zeron OMP 版中为只读。请创建 Oh My Pi 聊天以继续。",
       "drop_to_mention": "松开以提及",
       "mention_sections": {
         "files": "文件",

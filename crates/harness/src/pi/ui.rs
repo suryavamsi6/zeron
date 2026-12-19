@@ -46,7 +46,7 @@ impl Dialogs {
         }
         if method == "form" {
             let _ = client.send(json!({
-                "type":"extension_ui_response","id":frame["id"],"cancelled":true,"timedOut":true
+                "type":"extension_ui_response","id":frame["id"],"cancelled":true
             }));
             return;
         }
@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_omp_form_falls_back_to_its_defaults_without_asking() {
+    async fn an_unsupported_omp_form_is_cancelled_without_submitting_defaults() {
         let (writer, peer) = tokio::io::duplex(4096);
         let (_peer_writer, reader) = tokio::io::duplex(4096);
         let transport = super::super::rpc::Transport::new("Oh My Pi", writer, reader);
@@ -276,7 +276,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&reply).unwrap(),
-            json!({"type":"extension_ui_response", "id":"f1", "cancelled":true, "timedOut":true})
+            json!({"type":"extension_ui_response", "id":"f1", "cancelled":true})
         );
         assert!(requests.try_recv().is_err(), "a form was asked");
     }

@@ -1,6 +1,7 @@
 -- The window's one composer, wired: it travels between a new chat (lifted to a little over the page's middle, opened out, its menus below) and a session (docked a
 
 local ds = require("@ds")
+local Edition = require("@app/screens/chat/edition")
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
 local motion = require("@ds/motion")
@@ -529,6 +530,9 @@ local function Composer(): Node
 			return s and s.waiting
 		end,
 		retry = function(message: string?)
+			if Edition.archived(store.catalog:peek(), open()) then
+				return
+			end
 			local id = session_id:peek()
 			if id and message then
 				store.retry(id, message)
@@ -601,6 +605,9 @@ local function Composer(): Node
 		return "chat.composer.didnt_send"
 	end
 	local function release(chat: string, id: string)
+		if Edition.archived(store.catalog:peek(), open()) then
+			return
+		end
 		local e = Held.remove(chat, id)
 		if not e then
 			return
@@ -777,6 +784,9 @@ local function Composer(): Node
 	end)
 
 	local function send(text: string)
+		if Edition.archived(store.catalog:peek(), open()) then
+			return
+		end
 		if editing:peek() then
 			end_edit("commit")
 			return
@@ -1548,8 +1558,11 @@ local function Composer(): Node
 				on_hover = composer_zone.on_hover,
 				on_drop = composer_zone.on_drop,
 				ui.show(function(): boolean
-					return not route.needs_project:get() and route.current:get().name ~= "plugin"
+					return not Edition.archived(store.catalog:get(), open()) and not route.needs_project:get() and route.current:get().name ~= "plugin"
 				end, composer()),
+				ui.show(function(): boolean
+					return route.current:get().name == "session" and Edition.archived(store.catalog:get(), open())
+				end, Edition.notice()),
 			},
 		},
 		DropOverlay { shown = shared.carrying, id = "chat-drop" },

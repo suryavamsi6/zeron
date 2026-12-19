@@ -45,8 +45,8 @@ withdrawn queue, and terminates the owned process tree after a grace period.
 Extension and `ask` dialogs (`select`, `confirm`, `input`, `editor`) use Zeron
 questions; timeouts, OMP cancellations and interruption remove pending
 questions. OMP 19.1+ asks `ask` questions as one HTML `form`, which Zeron does
-not show yet: it is answered at once with the form's defaults, so the turn goes
-on, and a one-line notice in the transcript says the defaults were used.
+not render. Zeron cancels the request without submitting defaults and puts a
+notice in the transcript. Use the Oh My Pi terminal to answer those forms.
 Notifications and OMP error notices appear in the transcript.
 Terminal-only extension UI is not rendered.
 
@@ -69,9 +69,12 @@ At attachment it also requests prior messages for workers OMP still lists as
 active. Finished transcripts that Zeron recorded can be reopened without
 OMP running; it cannot reconstruct workers that finished before it connected.
 If a prior transcript is unavailable or too large, the row explains the gap
-and live updates can still arrive. This integration observes workers: selecting
-a row does not spawn, steer or stop one. Older OMP versions without worker
-events can still run normal chats.
+and live updates can still arrive. Selecting a row opens the transcript.
+With OMP 19.8.3 or later, the existing Zeron subagent controls can steer or
+stop a worker that is still live in the same parent RPC session. A control is
+reported as accepted only after OMP acknowledges it; the actual transcript
+and completion state still come from OMP. Older OMP versions without worker
+controls can still run normal chats and see the events their version exposes.
 
 Validation:
 
@@ -83,3 +86,27 @@ cargo test -p zeron-harness --test omp_live -- --ignored --nocapture
 
 The ignored OMP tests require an installed CLI. They use an isolated home and
 agent directory with a local provider, and make no model API requests.
+
+### Dedicated OMP edition
+
+The optional **Zeron OMP** build only registers and runs the Oh My Pi harness.
+Use OMP's own provider and model configuration (including `omp login`); do not
+copy API keys or OAuth files into Zeron. The legacy harness identifiers are
+kept for reading synced transcripts, but an old conversation cannot submit a
+turn through this edition. Open a new OMP chat to continue with that harness.
+
+The desktop and its bundled engine must both be compiled with `omp-only`.
+The edition uses an isolated app ID and engine endpoint (27974). On Windows
+its default engine data is `%LOCALAPPDATA%\Zeron OMP`; on Linux/macOS it is
+`~/.zeron-omp`. Advanced overrides are `ZERON_OMP_DATA_DIR` and
+`ZERON_OMP_IPC_PORT`. The Windows setup uses a separate path, Add/Remove
+Programs entry and Start menu shortcut. It does not register the stable Zeron
+URL handler or follow stable app updates. It shares OMP's CLI/profile by
+design. Existing Zeron installations and their settings are not migrated.
+
+OMP's model backends, reasoning, sessions, slash commands, skills, tool
+calls, native worker transcripts and supported structured questions still
+work through the OMP adapter. OMP provider login, arbitrary extension UI,
+HTML forms, and TUI-only management commands still belong in the Oh My Pi
+terminal. The edition does not bypass approvals or present file rewrites as
+session history operations. Zeron Cloud agents are not available in this edition.

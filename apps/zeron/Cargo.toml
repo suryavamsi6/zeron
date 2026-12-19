@@ -17,6 +17,9 @@ path = "src/main.rs"
 name = "zeron-engine"
 path = "src/bin/zeron-engine.rs"
 
+[features]
+omp-only = ["zeron-engine/omp-only", "zeron-cli/omp-only"]
+
 [dependencies]
 zeron-engine.workspace = true
 zeron-rpc.workspace = true

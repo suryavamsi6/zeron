@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+omp-only = ["zeron-proto/omp-only"]
+
 [dependencies]
 zeron-launch.workspace = true
 alacritty_terminal.workspace = true

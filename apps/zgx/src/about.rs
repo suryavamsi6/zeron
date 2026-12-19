@@ -74,6 +74,9 @@ struct Desktop {
 
 impl Desktop {
     fn start() -> Option<Rc<Self>> {
+        if zeron_proto::edition::OMP_ONLY {
+            return None;
+        }
         let install = zeron_update::detect_install();
         if !install.supports_desktop_update() {
             return None;

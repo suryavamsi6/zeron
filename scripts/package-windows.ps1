@@ -1,12 +1,16 @@
 param(
     [Parameter(Mandatory)][string]$ReleasesUrl,
     [string]$ZgxVersion,
-    [string]$ZgxEngine
+    [string]$ZgxEngine,
+    [switch]$OmpEdition
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTTPS' }
 if ($ZgxVersion -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
     throw "-ZgxEngine: the engine's zeron.exe"
+}
+if ($OmpEdition -and (-not $ZgxVersion -or $ReleasesUrl -ne 'https://zeron-omp-preview.invalid/releases')) {
+    throw 'OMP edition requires a bundled app and its isolated, inactive update feed'
 }
 $beta = $ZgxVersion -match '-beta\.\d+$'
 
@@ -149,7 +153,8 @@ try {
         $env:ZERON_BETA_VERSION = $ZgxVersion
         Push-Location (Join-Path $root 'apps/zgx')
         try {
-            cargo build --release --locked --features beta --manifest-path Cargo.toml --target-dir target
+            $features = if ($OmpEdition) { 'beta,omp-only' } else { 'beta' }
+            cargo build --release --locked --features $features --manifest-path Cargo.toml --target-dir target
         } finally { Pop-Location }
         if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
         $built = (Resolve-Path -LiteralPath './apps/zgx/target/release/zeron-zgx.exe').Path
@@ -187,7 +192,8 @@ try {
     $engineText = $null
     $out = Join-Path $root 'target/package'
     $arch = Get-WindowsPackageArch $built
-    $stage = Join-Path $out "zeron-$version-windows-$arch"
+    $name = if ($OmpEdition) { "zeron-omp-$version-windows-$arch" } else { "zeron-$version-windows-$arch" }
+    $stage = Join-Path $out $name
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'zeron.exe')
@@ -322,19 +328,20 @@ try {
             if (Test-Path -LiteralPath $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
         }
     }
-    if (-not $beta) {
+    if (-not $beta -and -not $OmpEdition) {
         Copy-Item -LiteralPath $built -Destination "$stage.exe"
     }
     $iscc = Find-InnoSetupCompiler
     $zgxDefines = if ($ZgxVersion) { @('/DZgx=1', "/DFileVersion=$(($version -split '-')[0])") } else { @() }
+    if ($OmpEdition) { $zgxDefines += '/DOmpEdition=1' }
     & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" @zgxDefines `
         "/DPackageDir=$([IO.Path]::GetFullPath($stage))" `
         "/DOutputDir=$([IO.Path]::GetFullPath($out))" `
         ([IO.Path]::GetFullPath((Join-Path $root 'dist/windows/zeron.iss')))
     if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-    $setup = Join-Path $out "zeron-$version-windows-$arch-setup.exe"
+    $setup = Join-Path $out "$name-setup.exe"
     if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not produced: $setup" }
-    if (-not $beta) {
+    if (-not $beta -and -not $OmpEdition) {
         $file = Split-Path "$stage.exe" -Leaf
         $hash = (Get-FileHash -LiteralPath "$stage.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
         @{ version = $version; files = @{ $file = @{ sha256 = $hash } } } |

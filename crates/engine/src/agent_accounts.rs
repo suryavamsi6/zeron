@@ -732,7 +732,9 @@ impl AgentAccounts {
                 antigravity_forget_after_live_delete_hook: Mutex::new(None),
             }),
         };
-        accounts.restore_verified_claude_bindings();
+        if !zeron_proto::edition::OMP_ONLY {
+            accounts.restore_verified_claude_bindings();
+        }
         accounts
     }
 

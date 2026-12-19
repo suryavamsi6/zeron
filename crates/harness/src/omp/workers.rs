@@ -16,6 +16,7 @@ pub(super) struct Workers {
 struct Child {
     key: String,
     owner: Option<String>,
+    controllable: bool,
     norm: Normalizer,
     // Only needed for backlog frames which overlapped the initial RPC read.
     hydrated_messages: HashSet<(String, u64)>,
@@ -76,7 +77,13 @@ impl Workers {
         let Some(id) = field(p, "id", 512) else {
             return vec![];
         };
-        if self.children.contains_key(id) || self.children.len() >= MAX_LIVE {
+        if let Some(child) = self.children.get_mut(id) {
+            if p["status"] == "started" {
+                child.controllable = true;
+            }
+            return vec![];
+        }
+        if self.children.len() >= MAX_LIVE {
             return vec![];
         }
         let owner = field(p, "parentToolCallId", 1024);
@@ -99,6 +106,7 @@ impl Workers {
             Child {
                 key: key.clone(),
                 owner: owner.map(str::to_owned),
+                controllable: p["status"] != "pending",
                 norm: Normalizer::for_omp(LABEL),
                 hydrated_messages: Default::default(),
                 hydrated_starts: Default::default(),
@@ -128,6 +136,16 @@ impl Workers {
             ),
         ]
     }
+    pub fn controllable_keys(&self) -> impl Iterator<Item = &str> {
+        self.children.values().filter(|child| child.controllable).map(|child| child.key.as_str())
+    }
+
+    pub fn control_target(&self, key: &str) -> Option<&str> {
+        self.children.iter().find_map(|(id, child)| {
+            (child.controllable && child.key == key).then_some(id.as_str())
+        })
+    }
+
     pub fn observe(&mut self, session: &str, frame: &Value) -> Vec<AgentEvent> {
         let p = &frame["payload"];
         let Some(id) = field(p, "id", 512) else {

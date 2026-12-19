@@ -598,7 +598,7 @@ impl Agents {
             .harnesses
             .borrow()
             .iter()
-            .filter(|h| h["id"].as_str().is_some_and(|id| id != "mock"))
+            .filter(|h| h["id"].as_str().is_some_and(|id| id != "mock" && (!zeron_proto::edition::OMP_ONLY || id == "omp")))
             .map(|h| {
                 let id = h["id"].as_str().unwrap_or_default();
                 let rows: Vec<Value> = accounts
@@ -611,7 +611,7 @@ impl Agents {
                     Some(login) if login.failed => "failed",
                     _ => "idle",
                 };
-                let groups = harness_id(id).filter(|h| cloud || *h == zeron_proto::HarnessId::ClaudeCode || zeron_proto::providers::groups_by_provider(*h)).map(|harness| {
+                let groups = harness_id(id).filter(|_| !zeron_proto::edition::OMP_ONLY).filter(|h| cloud || *h == zeron_proto::HarnessId::ClaudeCode || zeron_proto::providers::groups_by_provider(*h)).map(|harness| {
                     let list = accounts.get(id).map(Vec::as_slice).unwrap_or_default();
                     let read_only = !cloud && !zeron_proto::providers::switches_accounts(harness);
                     let groups: Vec<Value> = provider_groups_on(harness, list, cloud)

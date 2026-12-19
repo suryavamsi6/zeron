@@ -3253,6 +3253,7 @@
       "edit_unavailable": "That message can't be edited now",
       "couldnt_stop_task": "Couldn't stop that process",
       "commands_or_skills": "commands or skills",
+      "omp_archived": "This chat is read-only in Zeron OMP Edition. Start an Oh My Pi chat to continue.",
       "drop_to_mention": "Drop to mention",
       "mention_sections": {
         "files": "Files",

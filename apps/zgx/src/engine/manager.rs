@@ -100,7 +100,7 @@ impl Config {
         if (edge, client, callback_port) != (production.edge.as_str(), production.client.as_str(), production.port) {
             return Err(format!("{edge} isn't production's edge and sign-in"));
         }
-        let port = zeron_cli::ipc_port_from(var("ZERON_IPC_PORT").as_deref());
+        let port = zeron_cli::ipc_port_from(var(zeron_launch::IPC_PORT_ENV).as_deref());
         let data_dir = zeron_cli::paths::resolve_data_dir(|key| match key {
             "HOME" => Some(home.as_os_str().to_owned()),
             key => var(key).map(Into::into),
@@ -287,8 +287,8 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     let _ = std::fs::remove_file(&started);
     let mut command = std::process::Command::new(bin);
     command
-        .env("ZERON_DATA_DIR", &config.data_dir)
-        .env("ZERON_IPC_PORT", config.port.to_string())
+        .env(zeron_launch::DATA_DIR_ENV, &config.data_dir)
+        .env(zeron_launch::IPC_PORT_ENV, config.port.to_string())
         .env("ZERON_EDGE_URL", &config.edge)
         .env("ZERON_WORKOS_CLIENT_ID", &config.client)
         .env("ZERON_CALLBACK_PORT", config.callback_port.to_string())

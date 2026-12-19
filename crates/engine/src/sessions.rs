@@ -1378,6 +1378,9 @@ impl SessionsEngine {
         stops_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        if !zeron_proto::edition::permits(harness_id) {
+            return Err(EngineError::Other(zeron_proto::edition::UNAVAILABLE.into()));
+        }
         let scratch_root = self
             .inner
             .scratch_root
