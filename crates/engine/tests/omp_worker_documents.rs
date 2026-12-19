@@ -20,12 +20,20 @@ fn lanes(core: &EngineCore, chat: &str) -> BTreeMap<String, (String, SubagentSta
             MessagePart::Tool {
                 call:
                     ToolCall::Unknown {
-                        input: Some(input), ..
+                        name,
+                        input: Some(input),
                     },
                 subagent_ref: Some(r),
                 subagent_status: Some(status),
                 ..
-            } => Some((input["workerId"].as_str()?.to_owned(), (r, status))),
+            } if input["subagent_type"] == "Reviewer" => {
+                // The document deliberately drops raw worker/tool inputs. Assert
+                // against the title and role actually visible in the native UI.
+                Some((
+                    name.strip_prefix("Agent: Reviewer · ")?.to_owned(),
+                    (r, status),
+                ))
+            }
             _ => None,
         })
         .collect()
