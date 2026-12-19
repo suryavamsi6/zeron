@@ -1,0 +1,26 @@
+name: Scout OMP history UI verification
+on:
+  push:
+    branches: ["scout/ci-omp-session-tree"]
+    paths: [".github/workflows/scout-omp-history-ui-verification.yml"]
+permissions:
+  contents: read
+jobs:
+  pinned-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: "e25a01e716f07c3556976ae00fc3adb78cc6c3ae"
+          persist-credentials: false
+      - name: Assert exact tested product SHA and tree
+        run: test "$(git rev-parse HEAD)" = "e25a01e716f07c3556976ae00fc3adb78cc6c3ae" && test "$(git rev-parse HEAD^{tree})" = "7a7303e6b0c011f94f195e4f9d9b69592fb4a75d"
+      - name: Verify native dialog and route isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ci/fetch-zgx-cli.sh
+          cd apps/zgx
+          ~/zgx-cli/bin/zgx test ui 'Oh My Pi conversation history' 2>&1 | tee /tmp/omp-history-native.log
+          grep -Fx '1 passed, 0 failed' /tmp/omp-history-native.log
