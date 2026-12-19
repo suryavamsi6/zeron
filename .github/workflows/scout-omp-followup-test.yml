@@ -1,0 +1,80 @@
+name: OMP capability follow-up validation
+on:
+  push:
+    branches: [scout/ci-omp-only-followup]
+    paths: [.github/workflows/scout-omp-followup-test.yml]
+permissions:
+  contents: read
+env:
+  RELEASE_SOURCE: 4667f98293120236919e6655510e64d569957dc7
+jobs:
+  contracts:
+    if: github.repository == 'suryavamsi6/zeron'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4667f98293120236919e6655510e64d569957dc7
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source and setup dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
+          git diff HEAD^ HEAD --check
+          bash scripts/ci/apt-install.sh libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake mold
+          echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: core
+          save-if: 'false'
+      - name: Run exact OMP fixtures for forms, history, native model browsing and workers
+        run: |
+          cargo test --locked -p zeron-harness --features native-fixture --test omp_rpc
+          cargo test --locked -p zeron-harness --lib omp
+      - name: Check the edition launch boundary, wire compatibility and isolated path
+        run: |
+          cargo test --locked -p zeron-proto --features omp-only edition_
+          cargo test --locked -p zeron-engine --features omp-only --lib edition_only_registers_local_oh_my_pi
+          cargo test --locked -p zeron-engine --features omp-only --lib omp_model_browser_denies_agent_peer_and_invalid_modes
+          cargo test --locked -p zeron-cli --features omp-only explicit_data_dir_needs_no_home
+      - name: Verify native child documents reopen with the OMP-only engine
+        run: |
+          cargo build --locked -p zeron-harness --features native-fixture --bin harness-omp-fixture
+          ZERON_OMP_WORKER_FIXTURE="$PWD/target/debug/harness-omp-fixture" \
+            cargo test --locked -p zeron-engine --features omp-only --test omp_worker_documents -- --ignored
+  desktop-ui:
+    if: github.repository == 'suryavamsi6/zeron'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4667f98293120236919e6655510e64d569957dc7
+          persist-credentials: false
+      - name: Verify source and prepare the native Luau fixture runner
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
+          bash scripts/ci/fetch-zgx-cli.sh '72036e0f9f52f0042011cc0a363ab40b304dac0c'
+      - name: Exercise settings, Recent and Quick roles, forms, history and model search
+        working-directory: apps/zgx
+        shell: bash
+        run: |
+          run_suite() {
+            local filter="$1" count="$2"
+            local log="$RUNNER_TEMP/omp-ui-result.log"
+            "$HOME/zgx-cli/bin/zgx" test ui "$filter" 2>&1 | tee "$log"
+            grep -Fx "$count passed, 0 failed" "$log"
+          }
+          run_suite 'Native OMP choices' 1
+          run_suite 'Oh My Pi conversation history' 1
+          run_suite 'Oh My Pi provider search' 3
+          run_suite 'model picker' 6
+          run_suite 'OMP live model browser' 3
+          run_suite 'Oh My Pi accounts use the terminal' 1
+          run_suite 'Your agents changes in place' 1
+          run_suite 'an agent with one login looks as it always has' 1
+          run_suite "Hermes' own pool is read-only" 1
