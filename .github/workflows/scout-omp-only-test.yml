@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_SOURCE: b13c2542685b61e33cf38827e5f68dff7e9ad2f8
+  RELEASE_SOURCE: a1389f6f2ef2f763b156a7082e28212bbdc0c7f6
 jobs:
   contracts:
     if: github.repository == 'suryavamsi6/zeron'
@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: b13c2542685b61e33cf38827e5f68dff7e9ad2f8
+          ref: a1389f6f2ef2f763b156a7082e28212bbdc0c7f6
           fetch-depth: 2
           persist-credentials: false
       - name: Verify source and setup dependencies
@@ -60,7 +60,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: b13c2542685b61e33cf38827e5f68dff7e9ad2f8
+          ref: a1389f6f2ef2f763b156a7082e28212bbdc0c7f6
           persist-credentials: false
       - name: Verify exact source
         run: |
