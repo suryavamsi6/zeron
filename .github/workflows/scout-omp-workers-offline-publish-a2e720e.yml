@@ -1,0 +1,219 @@
+name: Publish OMP workers Windows test prerelease
+on:
+  push:
+    branches: [scout/ci-omp-workers-offline-publish-a2e720e]
+    paths: [.github/workflows/scout-omp-workers-offline-publish-a2e720e.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: omp-workers-offline-preview-a2e720e
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'suryavamsi6/zeron'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify the pinned Windows build and publish its installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, shutil, struct, tempfile, zipfile
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode, urlsplit
+          from urllib.request import Request, build_opener, HTTPRedirectHandler, urlopen
+
+          repo = "suryavamsi6/zeron"
+          source = "a2e720e38ad5a589d354ccc7333b3dd2e745ffe8"
+          wrapper = "5d7a65c793efeb2eecbdb603491f92dfb9ac90f2"
+          build = 50464667527
+          job_id = 155711884577
+          artifact_id = 17299863708
+          artifact_archive_digest = "sha256:4c540ee5901b73706cad2db8415d7b13a6955b9e139a3f27344b8dde5d40e289"
+          tag = "omp-workers-offline-preview-a2e720e"
+          installer = "zeron-0.3.32-windows-x86_64-omp-preview-setup.exe"
+          source_link = f"https://github.com/{repo}/commit/{source}"
+          build_link = f"https://github.com/{repo}/actions/runs/{build}"
+          title = "Zeron 0.3.32 - OMP workers offline Windows preview"
+          origin_link = f"https://github.com/{repo}/actions/runs/50458964313/artifacts/17299961002"
+          original_source = [source_link, f"Original Windows payload: {origin_link}"]
+          notes = ("Corrected Windows x64 test Setup for OMP worker roles, lifecycle, and transcripts in Subagents (#248). "
+                   "Choose **Zeron OMP Preview** after installing. This Setup uses a separate installation folder, "
+                   "embeds the app and resources, and does not replace the standard Zeron shortcut or URL handler. "
+                   "This is not a stable release; OMP is still installed separately. "
+                   "Hosted Windows accepted the installed package and reached the GUI event loop with outbound traffic "
+                   "blocked for both binaries; visual rendering on a user PC was not checked.\n\n"
+                   f"Source: {source_link}\nSmoke test: {build_link}/job/{job_id}\nOriginal payload: {origin_link}")
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          assert os.environ["GITHUB_REF"] == "refs/heads/scout/ci-omp-workers-offline-publish-a2e720e"
+          assert os.environ["GITHUB_EVENT_NAME"] == "push"
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          client = build_opener(NoRedirect())
+          headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                     "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28",
+                     "User-Agent": "zeron-omp-preview-release"}
+
+          def request(path, method="GET", payload=None, upload=None):
+              host, hs, data = "api.github.com", dict(headers), None
+              if payload is not None:
+                  data = json.dumps(payload).encode()
+                  hs["Content-Type"] = "application/json"
+              if upload is not None:
+                  host, data = "uploads.github.com", upload
+                  hs["Content-Type"] = "application/octet-stream"
+                  hs["Content-Length"] = str(os.fstat(upload.fileno()).st_size)
+              return client.open(Request(f"https://{host}/repos/{repo}/{path}", data, hs, method=method), timeout=90)
+
+          def api(*args, **kw):
+              with request(*args, **kw) as response:
+                  return json.load(response)
+
+          def pages(path):
+              for page in range(1, 101):
+                  rows = api(f"{path}?per_page=100&page={page}")
+                  yield from rows
+                  if len(rows) < 100:
+                      return
+              raise RuntimeError("Pagination guard reached")
+
+          def sha(path):
+              with path.open("rb") as data:
+                  return hashlib.file_digest(data, "sha256").hexdigest()
+
+          run = api(f"actions/runs/{build}")
+          assert (
+              run["id"] == build and run["repository"]["full_name"] == repo
+              and run["head_repository"]["full_name"] == repo and run["head_sha"] == wrapper
+              and run["head_branch"] == "scout/ci-omp-workers-offline-preview-a2e720e"
+              and run["event"] == "push" and run["run_attempt"] == 1
+              and run["status"] == "completed" and run["conclusion"] == "success"
+          ), "Unexpected or non-green build run"
+          window = api(f"actions/jobs/{job_id}")
+          assert (window["id"] == job_id and window["run_id"] == build and window["head_sha"] == wrapper
+                  and window["name"] == "windows" and window["status"] == "completed"
+                  and window["conclusion"] == "success"), "Windows job did not match"
+          smoke_name = "Compare dirty upgrade and preview, then smoke real first launch offline"
+          assert any(step["name"] == smoke_name and step["conclusion"] == "success"
+                     for step in window["steps"]), "Offline setup/launch test did not pass"
+          items = api(f"actions/runs/{build}/artifacts?per_page=100")["artifacts"]
+          artifact, = [item for item in items
+                       if item["id"] == artifact_id and item["name"] == "omp-workers-offline-preview-windows-x64"]
+          assert (artifact["expired"] is False and artifact["size_in_bytes"] == 59765626
+                  and artifact["digest"] == artifact_archive_digest), "Unexpected artifact metadata"
+          assert artifact["workflow_run"]["id"] == build and artifact["workflow_run"]["head_sha"] == wrapper
+
+          with tempfile.TemporaryDirectory() as stage:
+              folder = Path(stage)
+              archive = folder / "action.zip"
+              try:
+                  request(f'actions/artifacts/{artifact["id"]}/zip').close()
+              except HTTPError as redirect:
+                  assert redirect.code == 302
+                  url = redirect.headers["Location"]
+                  redirect.close()
+                  assert urlsplit(url).scheme == "https"
+              else:
+                  raise RuntimeError("Expected GitHub artifact storage redirect")
+              # Use the signed URL without the GitHub bearer token.
+              with urlopen(url, timeout=90) as download, archive.open("wb") as output:
+                  shutil.copyfileobj(download, output)
+              assert archive.stat().st_size == artifact["size_in_bytes"], "Artifact size mismatch"
+              assert "sha256:" + sha(archive) == artifact["digest"], "Artifact archive digest mismatch"
+
+              with zipfile.ZipFile(archive) as files:
+                  names = (installer, "BUILD_SOURCE.txt", "SHA256SUMS.txt", "INSTALL_SMOKE.txt")
+                  assert sorted(files.namelist()) == sorted(names), "Wrong archive file list"
+                  provenance = files.read("BUILD_SOURCE.txt")
+                  assert provenance.decode("ascii").splitlines() == original_source
+                  smoke = files.read("INSTALL_SMOKE.txt")
+                  assert [line.rstrip() for line in smoke.decode("utf-8-sig").splitlines()] == [
+                      "Original fresh install verifier exit=0:",
+                      "Same-version in-place reinstall retained old entry: True; verifier exit=1.",
+                      "Installed preview accepted exact bundle, and outbound access is blocked for both preview executables.",
+                      "First launch reached native app window offline: class=Winit Thread Event Target title=",
+                  ], "Offline smoke evidence did not match"
+                  pattern = r"(?m)^([0-9a-f]{64})  " + re.escape(installer) + r"\r?$"
+                  checksum, = re.findall(pattern, files.read("SHA256SUMS.txt").decode("ascii"))
+                  with files.open(installer) as raw, (folder / installer).open("wb") as output:
+                      shutil.copyfileobj(raw, output)
+              assert sha(folder / installer) == checksum, "Installer checksum mismatch"
+              with (folder / installer).open("rb") as exe:
+                  assert exe.read(2) == b"MZ"
+                  exe.seek(60)
+                  exe.seek(struct.unpack("<I", exe.read(4))[0])
+                  assert exe.read(4) == b"PE\0\0", "Installer is not Windows PE"
+              (folder / "BUILD_SOURCE.txt").write_bytes(provenance)
+              (folder / "INSTALL_SMOKE.txt").write_bytes(smoke)
+              attached = (installer, "BUILD_SOURCE.txt", "INSTALL_SMOKE.txt")
+              (folder / "SHA256SUMS.txt").write_text(
+                  "".join(f"{sha(folder / name)}  {name}\n" for name in attached), encoding="ascii")
+              assets = {name: "sha256:" + sha(folder / name) for name in (*attached, "SHA256SUMS.txt")}
+
+              def owned(release):
+                  assert (release["tag_name"] == tag and release["name"] == title
+                          and release["body"].strip() == notes and release["prerelease"] is True), "Release collision"
+
+              matches = [r for r in pages("releases") if r["tag_name"] == tag]
+              assert len(matches) <= 1
+              release = matches[0] if matches else None
+              if release is not None:
+                  owned(release)
+
+              ref = f"refs/tags/{tag}"
+
+              def tag_matches():
+                  refs = [r for r in api(f"git/matching-refs/tags/{tag}") if r["ref"] == ref]
+                  assert len(refs) <= 1
+                  if not refs:
+                      return False
+                  obj = refs[0]["object"]
+                  assert obj["type"] == "commit" and obj["sha"] == source, "Tag collision"
+                  return True
+
+              if not tag_matches():
+                  assert release is None, "Existing release is missing its expected tag"
+                  api("git/refs", "POST", {"ref": ref, "sha": source})
+              assert tag_matches()
+              if release is None:
+                  release = api("releases", "POST", {
+                      "tag_name": tag, "target_commitish": source, "name": title, "body": notes,
+                      "draft": True, "prerelease": True, "make_latest": "false",
+                  })
+                  owned(release)
+                  assert release["draft"] is True
+
+              release_id = release["id"]
+
+              def checked_assets():
+                  rows = list(pages(f"releases/{release_id}/assets"))
+                  for item in rows:
+                      name = item["name"]
+                      assert (name in assets and item["state"] == "uploaded"
+                              and item["digest"] == assets[name]
+                              and item["size"] == (folder / name).stat().st_size), f"Asset conflict: {name}"
+                  names = {item["name"] for item in rows}
+                  assert len(names) == len(rows)
+                  return names
+
+              present = checked_assets()
+              if release["draft"]:
+                  for name in sorted(assets.keys() - present):
+                      with (folder / name).open("rb") as file:
+                          api(f"releases/{release_id}/assets?" + urlencode({"name": name}), "POST", upload=file)
+                  assert checked_assets() == assets.keys() and tag_matches()
+                  release = api(f"releases/{release_id}", "PATCH", {
+                      "draft": False, "prerelease": True, "make_latest": "false",
+                  })
+              owned(release)
+              assert release["draft"] is False and tag_matches() and checked_assets() == assets.keys()
+              print(release["html_url"])
+          PY
