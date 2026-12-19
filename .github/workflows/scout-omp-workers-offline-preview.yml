@@ -1,0 +1,170 @@
+name: OMP preview offline setup and launch smoke
+on:
+  push:
+    branches: [scout/ci-omp-workers-offline-preview-a2e720e]
+    paths: [.github/workflows/scout-omp-workers-offline-preview.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  windows:
+    if: github.repository == 'suryavamsi6/zeron'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      SOURCE: a2e720e38ad5a589d354ccc7333b3dd2e745ffe8
+      ARCHIVE_SHA256: c6dd7dbd55609cfb92673dd1679c7eb80be92441a017b210efe3693e3b17a176
+      DOWNLOAD_ID: '17299961002'
+      PACK: zeron-0.3.32-windows-x86_64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a2e720e38ad5a589d354ccc7333b3dd2e745ffe8
+          persist-credentials: false
+      - name: Stage the verified original Windows build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -cne $env:SOURCE) { throw 'wrong source' }
+          $w = Join-Path $env:RUNNER_TEMP 'omp-offline'
+          New-Item -ItemType Directory $w | Out-Null
+          $archive = Join-Path $w 'action.zip'
+          & curl.exe --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --header "Authorization: Bearer $env:GH_TOKEN" --output $archive "https://api.github.com/repos/suryavamsi6/zeron/actions/artifacts/$env:DOWNLOAD_ID/zip"
+          if ($LASTEXITCODE -ne 0) { throw 'artifact download failed' }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:ARCHIVE_SHA256) { throw 'wrong artifact digest' }
+          Expand-Archive -LiteralPath $archive -DestinationPath "$w/original"
+          if ((Get-Content -Raw -LiteralPath "$w/original/BUILD_SOURCE.txt").Trim() -cne "https://github.com/suryavamsi6/zeron/commit/$env:SOURCE") { throw 'wrong BUILD_SOURCE' }
+          $sums = Get-Content -LiteralPath "$w/original/SHA256SUMS.txt"
+          foreach ($file in @("$env:PACK.zip", "$env:PACK-setup.exe")) {
+            $row = @($sums | Where-Object { $_ -cmatch "^([0-9a-f]{64})  $([regex]::Escape($file))$" })
+            if ($row.Count -ne 1) { throw "missing or duplicate checksum for $file" }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath "$w/original/$file").Hash.ToLowerInvariant() -cne $row[0].Substring(0,64)) { throw "$file digest mismatch" }
+          }
+          Expand-Archive -LiteralPath "$w/original/$env:PACK.zip" -DestinationPath "$w/stage"
+      - name: Bundle the exact payload in a separate offline Inno installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $w = Join-Path $env:RUNNER_TEMP 'omp-offline'
+          $out = Join-Path $w 'out'
+          New-Item -ItemType Directory $out | Out-Null
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'dist/windows'
+          $script = Get-Content -Raw -LiteralPath "$dir/zeron.iss"
+          $replacements = [ordered]@{
+            'AppId={{AD5DEC34-E254-467B-8F24-8127EBAF4DA6}' = 'AppId={{0CC3B2F2-A792-4939-A468-DAC805710248}'
+            'AppName=Zeron' = 'AppName=Zeron OMP Preview'
+            'AppVerName=Zeron {#AppVersion}' = 'AppVerName=Zeron OMP Preview {#AppVersion}'
+            'DefaultDirName={autopf}\Zeron' = 'DefaultDirName={localappdata}\Programs\Zeron OMP Preview a2e720e'
+            'DisableDirPage=auto' = 'DisableDirPage=yes'
+            'UninstallDisplayName=Zeron' = 'UninstallDisplayName=Zeron OMP Preview'
+            'OutputBaseFilename=zeron-{#AppVersion}-windows-{#Arch}-setup' = 'OutputBaseFilename=zeron-{#AppVersion}-windows-{#Arch}-omp-preview-setup'
+            'AppSupportURL=https://github.com/zeronsh/zeron/issues' = 'AppSupportURL=https://github.com/suryavamsi6/zeron/issues'
+            'AppUpdatesURL=https://github.com/zeronsh/zeron/releases' = '; No stable update URL for this isolated test.'
+          }
+          foreach ($line in $replacements.Keys) {
+            $needle = '(?m)^' + [regex]::Escape($line) + '\r?$'
+            if ([regex]::Matches($script,$needle).Count -ne 1) { throw "unexpected script line: $line" }
+            $script = [regex]::Replace($script, $needle, [string]$replacements[$line])
+          }
+          $uri = '(?ms)^\[Registry\]\r?\n.*?(?=^\[Run\])'
+          if ([regex]::Matches($script,$uri).Count -ne 1) { throw 'unexpected protocol legacy section' }
+          $script = [regex]::Replace($script, $uri, '')
+          $script = $script.Replace('Name: "{autoprograms}\Zeron";', 'Name: "{autoprograms}\Zeron OMP Preview";')
+          $script = $script.Replace('Name: "{autodesktop}\Zeron";', 'Name: "{autodesktop}\Zeron OMP Preview";')
+          $template = Join-Path $dir 'omp-preview-ci.iss'
+          Set-Content -LiteralPath $template -Value $script -Encoding utf8BOM
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Inno Setup 6/ISCC.exe' }
+          & $iscc /Qp '/DAppVersion=0.3.32' '/DFileVersion=0.3.32' '/DArch=x86_64' '/DZgx=1' "/DPackageDir=$w\stage" "/DOutputDir=$out" $template
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath "$out/$env:PACK-omp-preview-setup.exe")) { throw 'preview installer compile failed' }
+      - name: Compare dirty upgrade and preview, then smoke real first launch offline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $w = Join-Path $env:RUNNER_TEMP 'omp-offline'
+          $orig = Join-Path $w 'original-install'
+          $test = Join-Path $env:LOCALAPPDATA 'Programs\Zeron OMP Preview a2e720e'
+          $out = Join-Path $w 'out'
+          $proof = [Collections.Generic.List[string]]::new()
+          $rules = [Collections.Generic.List[string]]::new()
+          $app = $null
+          function Install($exe, $dest, $log) {
+            $p = Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOCLOSEAPPLICATIONS',('/DIR="' + $dest + '"'),('/LOG="' + $log + '"')) -PassThru
+            if (-not $p.WaitForExit(90000)) { $p.Kill($true); throw 'setup timed out' }
+            if ($p.ExitCode -ne 0) { Get-Content -LiteralPath $log -Tail 30; throw "setup returned $($p.ExitCode)" }
+          }
+          function Verify($dir) {
+            if ((Get-FileHash -LiteralPath "$dir/zeron.exe").Hash -cne (Get-FileHash -LiteralPath "$w/stage/zeron.exe").Hash) { throw 'installed UI does not match payload' }
+            $info = [Diagnostics.ProcessStartInfo]::new("$dir/zeron.exe")
+            $info.ArgumentList.Add('--verify-package')
+            $info.UseShellExecute = $false
+            $info.RedirectStandardError = $true
+            $info.CreateNoWindow = $true
+            $p = [Diagnostics.Process]::Start($info)
+            $err = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(20000)) { $p.Kill($true); throw 'verify-package timed out' }
+            $result = [pscustomobject]@{ Code=$p.ExitCode; Error=$err.Result.Trim() }
+            $p.Dispose()
+            $result
+          }
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class OmpSmokeWin32 {
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+            public static extern int GetClassName(IntPtr window, StringBuilder text, int limit);
+          }
+          '@
+          try {
+            Install "$w/original/$env:PACK-setup.exe" $orig "$w/original.log"
+            $plain = Verify $orig
+            $proof.Add("Original fresh install verifier exit=$($plain.Code): $($plain.Error)")
+            if ($plain.Code -eq 0) {
+              $stale = "$orig/beta/0.3.32/ui/__stale_prior_build.luau"
+              Set-Content -LiteralPath $stale -Value 'return {}' -Encoding ascii
+              Install "$w/original/$env:PACK-setup.exe" $orig "$w/original-reinstall.log"
+              $dirty = Verify $orig
+              $proof.Add("Same-version in-place reinstall retained old entry: $(Test-Path -LiteralPath $stale); verifier exit=$($dirty.Code).")
+            }
+            if (Test-Path -LiteralPath $test) { throw 'expected clean isolated preview directory' }
+            Install "$out/$env:PACK-omp-preview-setup.exe" $test "$w/preview.log"
+            $preview = Verify $test
+            if ($preview.Code -ne 0) { throw "preview package rejected: $($preview.Error)" }
+            foreach ($file in @("$test/zeron.exe", "$test/beta/0.3.32/engine/zeron.exe")) {
+              $name = "omp-offline-ci-" + $rules.Count
+              New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block -Program ([IO.Path]::GetFullPath($file)) -Profile Any | Out-Null
+              $rules.Add($name)
+              $rule = Get-NetFirewallRule -Name $name
+              if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'offline block not active' }
+            }
+            $proof.Add('Installed preview accepted exact bundle, and outbound access is blocked for both preview executables.')
+            $app = Start-Process -FilePath "$test/zeron.exe" -WorkingDirectory $test -PassThru
+            $limit = [DateTime]::UtcNow.AddSeconds(48)
+            do {
+              Start-Sleep -Milliseconds 300
+              $app.Refresh()
+              if ($app.HasExited) { throw "first launch exited before opening a window ($($app.ExitCode))" }
+            } while ($app.MainWindowHandle -eq 0 -and [DateTime]::UtcNow -lt $limit)
+            if ($app.MainWindowHandle -eq 0) { throw 'no native window observed on first launch' }
+            $class = [Text.StringBuilder]::new(256)
+            [void][OmpSmokeWin32]::GetClassName($app.MainWindowHandle, $class, $class.Capacity)
+            if ($class.ToString() -in @('','#32770')) { throw "first launch opened a dialog, not the app: class=$class" }
+            $proof.Add("First launch reached native app window offline: class=$class title=$($app.MainWindowTitle)")
+            if ((Get-Content -LiteralPath "$test/zeron-update.json" -Raw | ConvertFrom-Json).releases_url -cne 'https://omp-workers-preview.invalid/releases') { throw 'unexpected feed change' }
+          } finally {
+            if ($null -ne $app) { if (-not $app.HasExited) { $app.Kill($true) }; $app.Dispose() }
+            foreach ($name in $rules) { Remove-NetFirewallRule -Name $name }
+            $proof | Tee-Object -FilePath "$out/INSTALL_SMOKE.txt" | Out-Host
+          }
+          $file = "$env:PACK-omp-preview-setup.exe"
+          $hash = (Get-FileHash -LiteralPath "$out/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$out/SHA256SUMS.txt" -Encoding ascii -Value "$hash  $file"
+          Set-Content -LiteralPath "$out/BUILD_SOURCE.txt" -Encoding ascii -Value @("https://github.com/suryavamsi6/zeron/commit/$env:SOURCE", "Original Windows payload: https://github.com/suryavamsi6/zeron/actions/runs/50458964313/artifacts/$env:DOWNLOAD_ID")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: omp-workers-offline-preview-windows-x64
+          path: ${{ runner.temp }}/omp-offline/out/*
+          if-no-files-found: error
