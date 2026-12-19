@@ -1,6 +1,7 @@
 mod catalog;
 pub(crate) mod form;
 mod history;
+mod model_browser;
 pub(crate) mod sessions;
 mod workers;
 
@@ -391,7 +392,11 @@ impl Harness for OmpHarness {
         tokio::spawn(async move {
             let turn_control = controls.turn.clone();
             let (history_tx, mut history_rx) = mpsc::channel(1);
-            if supported { turn_control.set_omp_history(history_tx); }
+            let (picker_tx, mut picker_rx) = mpsc::channel(1);
+            if supported {
+                turn_control.set_omp_history(history_tx);
+                turn_control.set_omp_model_browser(picker_tx);
+            }
             let (worker_tx, mut worker_rx) = mpsc::channel(MAX_WORKER_REQUESTS);
             let mut runner = Runner {
                 store,
@@ -404,6 +409,7 @@ impl Harness for OmpHarness {
                 worker_tx: worker_controls.then_some(worker_tx),
                 worker_pending: HashMap::new(),
                 history_pending: None,
+                picker_pending: None,
                 worker_visible: HashSet::new(),
                 turn_control,
                 active: true,
@@ -433,7 +439,7 @@ impl Harness for OmpHarness {
             runner.process.dialogs.input = Some(std::sync::Arc::from(request_input));
             let consumer = runner.tx.clone();
             let result = tokio::select! {
-                result=runner.run(&mut steering, &mut worker_rx, &mut history_rx)=>result,
+                result=runner.run(&mut steering, &mut worker_rx, &mut history_rx, &mut picker_rx)=>result,
                 _=interrupt.cancelled()=>{ runner.interrupt(interrupt_grace).await; Ok(()) },
                 _=consumer.closed()=>Ok(()),
             };
@@ -468,6 +474,7 @@ struct Runner {
     worker_tx: Option<mpsc::Sender<NativeChildRequest>>,
     worker_pending: HashMap<String, PendingWorker>,
     history_pending: Option<(String, tokio::time::Instant, crate::OmpHistoryReply)>,
+    picker_pending: Option<model_browser::Pending>,
     worker_visible: HashSet<String>,
     turn_control: TurnControl,
     active: bool,
@@ -492,6 +499,12 @@ struct PendingWorker {
     response: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 impl Runner {
+    fn can_browse_models(&self) -> bool {
+        !self.active && !self.unsettled && self.unacked.is_empty() && self.outstanding.is_empty()
+            && self.queued.is_empty() && self.barrier.is_none()
+            && self.worker_visible.is_empty() && !self.turn_control.background_live()
+    }
+
     fn sync_worker_controls(&mut self) {
         if self.worker_tx.is_none() {
             return;
@@ -796,6 +809,7 @@ impl Runner {
         steering: &mut mpsc::Receiver<crate::SteerMessage>,
         worker_rx: &mut mpsc::Receiver<NativeChildRequest>,
         history_rx: &mut mpsc::Receiver<crate::OmpHistoryReply>,
+        picker_rx: &mut mpsc::Receiver<crate::OmpModelBrowserRequest>,
     ) -> Result<(), HarnessError> {
         let mut backlog = vec![];
         let state = tokio::time::timeout(Duration::from_secs(120), self.bootstrap(&mut backlog))
@@ -840,6 +854,7 @@ impl Runner {
         self.opener = Some(self.submit(self.request.prompt.clone(), images)?);
         let mut open = true;
         let mut history_open = true;
+        let mut picker_open = true;
         loop {
             if self.unacked.is_empty()
                 && let Some(steer) = self.queued.pop_front()
@@ -885,7 +900,21 @@ impl Runner {
                 .map_or_else(tokio::time::Instant::now, |(_, deadline)| *deadline);
             let worker_deadline = self.worker_pending.values().map(|p| p.deadline).min();
             let history_deadline = self.history_pending.as_ref().map(|(_, at, _)| *at);
+            let picker_deadline = self.picker_pending.as_ref().map(|pending| pending.deadline);
             tokio::select! {
+                message=picker_rx.recv(), if picker_open => match message {
+                    Some(request) if self.can_browse_models() && self.picker_pending.is_none() => {
+                        self.picker_pending = model_browser::Pending::start(
+                            &self.process.transport.client, request, &self.session);
+                    }
+                    Some(request) => { let _ = request.reply.send(Err("Wait until Oh My Pi is idle".into())); }
+                    None => picker_open = false,
+                },
+                _=tokio::time::sleep_until(picker_deadline.unwrap_or(deadline)), if picker_deadline.is_some() => {
+                    if let Some(pending) = self.picker_pending.take() {
+                        pending.reject("Timed out loading the live Oh My Pi model list");
+                    }
+                }
                 history=history_rx.recv(), if history_open => match history {
                     Some(reply) if !self.active && self.history_pending.is_none() && !reply.is_closed() => {
                         match self.process.transport.client.request(json!({"type":"get_entries"})) {
@@ -906,7 +935,15 @@ impl Runner {
                 },
                 _=tokio::time::sleep_until(worker_deadline.unwrap_or(deadline)),if worker_deadline.is_some()=>{},
                 incoming=self.process.next()=>self.frame(incoming?).await?,
-                steer=steering.recv(),if open=>match steer {Some(steer)=>self.queued.push_back(steer),None=>open=false},
+                steer=steering.recv(),if open=>match steer {
+                    Some(steer) => {
+                        if let Some(pending) = self.picker_pending.take() {
+                            pending.reject("The conversation is no longer idle");
+                        }
+                        self.queued.push_back(steer);
+                    }
+                    None => open=false,
+                },
                 _=tokio::time::sleep_until(deadline),if self.barrier.is_some()=>{
                     return Err(HarnessError::Protocol(format!(
                         "{LABEL} did not answer a state query within {}s",
@@ -1088,6 +1125,13 @@ impl Runner {
                     )));
                 }
                 let id = string(&frame, "id").to_owned();
+                if self.picker_pending.as_ref().is_some_and(|pending| pending.id == id)
+                    && let Some(pending) = self.picker_pending.take()
+                {
+                    self.picker_pending = pending.step(
+                        &self.process.transport.client, &frame, &self.session, self.can_browse_models());
+                    return Ok(());
+                }
                 if self.history_pending.as_ref().is_some_and(|(pending, _, _)| pending == &id)
                     && let Some((_, _, reply)) = self.history_pending.take()
                 {

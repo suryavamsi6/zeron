@@ -149,6 +149,7 @@ pub mod methods {
     pub const DELETE_PROJECT_ACTION: &str = "DeleteProjectAction";
     pub const RUN_PROJECT_ACTION: &str = "RunProjectAction";
     pub const OMP_HISTORY: &str = "OmpHistory";
+    pub const OMP_MODEL_BROWSER: &str = "OmpModelBrowser";
     pub const CONTROL_NATIVE_CHILD: &str = "ControlNativeChild";
     pub const STOP_BACKGROUND_TASK: &str = "StopBackgroundTask";
     pub const READ_BACKGROUND_TASK_OUTPUT: &str = "ReadBackgroundTaskOutput";
@@ -315,6 +316,7 @@ pub fn local_only(method: &str) -> bool {
         method,
         methods::ACCESS_TOKEN
             | methods::STEP_UP
+            | methods::OMP_MODEL_BROWSER
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
             | methods::QUIT_CHECK

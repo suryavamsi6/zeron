@@ -65,6 +65,9 @@ impl EngineRpc {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
             return Ok(params);
         };
+        if method == methods::OMP_MODEL_BROWSER {
+            return Err(refused("Only the person can browse native Oh My Pi models"));
+        }
         if method == methods::OMP_HISTORY {
             return Err(refused("Only the person can browse native Oh My Pi history"));
         }
@@ -482,6 +485,22 @@ mod tests {
         assert_eq!(stopped["stopping"], true);
         assert!(shown(&core).is_empty());
         assert_eq!(core.commands.read(&server_id).unwrap().status, "stopped");
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn omp_model_browser_denies_agent_peer_and_invalid_modes() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        let params = json!({"chatId":"parent","mode":"recent"});
+        let agent = with_caller(agent("parent"), rpc.handle(methods::OMP_MODEL_BROWSER, params.clone())).await;
+        assert!(matches!(agent, Err(zeron_rpc::RpcError::Failed(error)) if error.contains("Only the person")));
+        let peer = with_caller(zeron_rpc::Caller::Peer { device: None }, rpc.handle(methods::OMP_MODEL_BROWSER, params.clone())).await;
+        assert!(matches!(peer, Err(zeron_rpc::RpcError::Failed(error)) if error.contains("own window")));
+        let idle = rpc.handle(methods::OMP_MODEL_BROWSER, params).await;
+        assert!(matches!(idle, Err(zeron_rpc::RpcError::Failed(error)) if error.contains("idle local")));
+        let invalid = rpc.handle(methods::OMP_MODEL_BROWSER, json!({"chatId":"parent","mode":"set_model"})).await;
+        assert!(matches!(invalid, Err(zeron_rpc::RpcError::BadParams(_))));
         core.sessions.shutdown().await;
     }
 

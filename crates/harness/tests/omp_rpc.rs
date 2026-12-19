@@ -1297,3 +1297,49 @@ async fn conversation_history_queries_only_the_parked_omp_runtime() {
     assert!(dir.path().join("history-request").exists());
     interrupt.cancel();
 }
+
+#[tokio::test]
+async fn live_model_browser_queries_only_the_same_parked_native_session() {
+    use zeron_harness::{OmpModelBrowserMode, OmpModelBrowserRequest};
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness().with_session_store(dir.path().join("index"));
+    let (c, _steer, interrupt) = controls();
+    let turn = c.turn.clone();
+    let mut req = request(dir.path(), "live-model-browser-fixture");
+    req.disable_native_subagents = true;
+    let mut stream = h.run(req, c).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = stream.next().await.unwrap().unwrap();
+            if matches!(event, AgentEvent::Done { status: DoneStatus::Completed, .. }) {
+                break;
+            }
+        }
+    }).await.unwrap();
+    let marker = dir.path().join("read-only-model-query");
+    assert!(!marker.exists(), "live catalog must not request until explicitly opened");
+    let sender = turn.omp_model_browser().expect("browser is independent of workers");
+    let request = |mode| {
+        let sender = sender.clone();
+        async move {
+            let (reply, receive) = oneshot::channel();
+            sender.send(OmpModelBrowserRequest { mode, reply }).await.ok().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), receive).await.unwrap().unwrap()
+        }
+    };
+    let recent = request(OmpModelBrowserMode::Recent).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
+    assert_eq!(recent["recent"], 1);
+    assert_eq!(recent["rows"][0]["name"], "Recent model");
+    assert_eq!(recent["rows"][0]["labels"][0], "Fast");
+    assert!(!recent.to_string().contains("private"));
+    let roles = request(OmpModelBrowserMode::Roles).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "@");
+    assert_eq!(roles["rows"][0]["role"], "fast");
+    assert_eq!(roles["rows"][1]["role"], "review");
+    assert_eq!(roles["rows"][1]["roleEffort"], "auto");
+    assert!(!roles.to_string().contains("current"));
+    std::fs::write(dir.path().join("picker-switch-session"), "").unwrap();
+    assert!(request(OmpModelBrowserMode::Recent).await.unwrap_err().contains("conversation changed"));
+    interrupt.cancel();
+}

@@ -418,7 +418,7 @@ fn main() {
                 }
                 let session = run.session.lock().unwrap();
                 let active = run.active.load(Ordering::SeqCst);
-                let mut state = json!({"sessionId":session.id,"isStreaming":active,"isSettled":!active,"isCompacting":false,"model":{"id":model,"provider":"mock","contextWindow":128000},"thinkingLevel":thinking});
+                let mut state = json!({"sessionId":session.id,"isStreaming":active,"isSettled":!active,"isCompacting":false,"model":{"id":model,"provider":"mock","contextWindow":128000},"thinkingLevel":thinking,"configuredThinkingLevel":thinking,"queuedMessageCount":0,"hasPendingAsyncWork":false,"messageCount":2});
                 if let Some(file) = &session.file {
                     state["sessionFile"] = json!(file);
                 }
@@ -427,6 +427,27 @@ fn main() {
                 }
                 drop(session);
                 response(&v, state);
+            }
+            "get_model_picker" => {
+                assert_eq!(v["limit"], 32);
+                let query = v["query"].as_str().unwrap();
+                assert!(matches!(query, "" | "@"));
+                std::fs::write("read-only-model-query", query).unwrap();
+                if Path::new("picker-switch-session").exists() {
+                    run.session.lock().unwrap().id = "omp-fixture-replaced-session".into();
+                }
+                let data = if query == "@" {
+                    json!({"rows":[
+                        {"provider":"mock","id":"mock-2","name":"Fast model","role":"fast","thinkingLevel":"off","current":true},
+                        {"provider":"mock","id":"mock-2","name":"Reviewed model","role":"review","thinkingLevel":"auto"}
+                    ],"recent":0,"total":2})
+                } else {
+                    json!({"rows":[
+                        {"provider":"mock","id":"mock-2","name":"Recent model","roles":[{"role":"fast","label":"Fast"}],"auth":"private"},
+                        {"provider":"mock","id":"mock","name":"Normal model","current":true}
+                    ],"recent":1,"total":2})
+                };
+                response(&v, data);
             }
             "get_available_models" => response(
                 &v,

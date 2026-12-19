@@ -4099,6 +4099,26 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "removed": removed }))
             }
+            methods::OMP_MODEL_BROWSER => {
+                if !zeron_rpc::caller().is_local() {
+                    return Err(RpcError::Failed("Live Oh My Pi models are only available in this device's own window".into()));
+                }
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Params {
+                    chat_id: String,
+                    mode: String,
+                }
+                let p: Params = parse_params(params)?;
+                use zeron_harness::OmpModelBrowserMode;
+                let mode = match p.mode.as_str() {
+                    "recent" => OmpModelBrowserMode::Recent,
+                    "roles" => OmpModelBrowserMode::Roles,
+                    _ => return Err(RpcError::BadParams("Invalid live model browser mode".into())),
+                };
+                let view = self.sessions.omp_model_browser(&p.chat_id, mode).await.map_err(RpcError::Failed)?;
+                RpcReply::value(&view)
+            }
             methods::OMP_HISTORY => {
                 let p: StopWaitingParams = parse_params(params)?;
                 let view = self.sessions.omp_history(&p.chat_id).await.map_err(RpcError::Failed)?;

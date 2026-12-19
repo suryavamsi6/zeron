@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local Edition = require("@app/screens/chat/edition")
+local OmpLiveModels = require("@app/screens/chat/omp_live_models")
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
 local motion = require("@ds/motion")
@@ -1117,6 +1118,7 @@ local function Composer(): Node
 			toolbar_id = "composer-toolbar",
 			open_model = shared.open_model,
 			model_open = model_open,
+			browse_omp = { open = OmpLiveModels.open, available = OmpLiveModels.available },
 			tray = TRAY,
 			aside = function(): number?
 				return shared.pill_width_of("jump", shared.at_foot:get()):get()

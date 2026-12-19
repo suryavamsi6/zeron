@@ -39,7 +39,9 @@ export type Account = {
 	can_switch: boolean,
 }
 export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
+export type BrowseOmp = { open: () -> (), available: () -> boolean }
 export type Props = {
+	browse_omp: BrowseOmp?,
 	accounts: ((harness: string, model: string, provider: string?) -> { Account }?)?,
 	account_group: ((harness: string, provider: string?) -> AccountGroup?)?,
 	on_account: ((harness: string, id: string) -> ())?,
@@ -367,6 +369,11 @@ return ui.component(function(props: Props): Node
 		return out
 	end)
 
+	local browse_omp = props.browse_omp
+	local actions: { Dropdown.Action }? = if browse_omp then { {
+		label = "Browse live models", icon = "search", on_click = browse_omp.open,
+		shown = function(): boolean return viewed() == "omp" and browse_omp.available() end,
+	} } else nil
 	local corner = control.nest("$radius.lg", 1, "$space.1")
 	local function tab_of(id: string, label: Label, glyph: Node): Node
 		local shown = function(): boolean
@@ -835,6 +842,7 @@ return ui.component(function(props: Props): Node
 			return ""
 		end,
 		trail = usage_ring(),
+		actions = actions,
 		roll_in_panel = true,
 		label = props.label or locale.t("ds.model_picker.model") :: any,
 		search = function(): string

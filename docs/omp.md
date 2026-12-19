@@ -36,8 +36,10 @@ in the transcript.
 In the desktop Oh My Pi model tab, type `provider/` to narrow the existing
 catalog to providers by ID prefix, or `provider/model` to find an ID or label
 within those providers. This keeps the catalog's labels and order. It is not
-the live RPC picker's Recent or `@` quick-role view; use the Oh My Pi terminal
-for role-aware switching.
+a live model list. In a local, idle and connected Oh My Pi 19.8.3+ chat,
+select **Browse live models** from the Oh My Pi model picker to inspect
+Recent and Quick roles in OMP order. That browser is read-only: use the normal
+picker for model changes or the Oh My Pi terminal for role-aware switching.
 
 Steering queues at a model step boundary and starts immediately when idle.
 Zeron always selects OMP's `all` steering mode, which OMP keeps per session, so

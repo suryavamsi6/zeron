@@ -996,6 +996,36 @@ impl SessionsEngine {
         }
     }
 
+    pub async fn omp_model_browser(
+        &self, chat_id: &str, mode: zeron_harness::OmpModelBrowserMode,
+    ) -> Result<serde_json::Value, String> {
+        const IDLE: &str = "Live models need an idle local Oh My Pi 19.8.3+ conversation";
+        if self.turn_in_flight(chat_id) {
+            return Err(IDLE.into());
+        }
+        let (id, generation, sender) = lock(&self.inner.runs)
+            .get(chat_id)
+            .filter(|run| run.runtime_config.harness_id == HarnessId::Omp
+                && !run.retiring.load(std::sync::atomic::Ordering::Acquire))
+            .and_then(|run| Some((run.run_id.clone(), run.turn.turn_gen(), run.turn.omp_model_browser()?)))
+            .ok_or_else(|| IDLE.to_owned())?;
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        sender.try_send(zeron_harness::OmpModelBrowserRequest { mode, reply })
+            .map_err(|_| "The Oh My Pi model browser is busy".to_owned())?;
+        let view = tokio::time::timeout(std::time::Duration::from_secs(10), receive).await
+            .map_err(|_| "Timed out loading live Oh My Pi models".to_owned())?
+            .map_err(|_| "The Oh My Pi runtime disconnected".to_owned())??;
+        let still_current = lock(&self.inner.runs).get(chat_id).is_some_and(|run| {
+            run.run_id == id && run.turn.turn_gen() == generation
+                && !run.retiring.load(std::sync::atomic::Ordering::Acquire)
+        });
+        if still_current && !self.turn_in_flight(chat_id) {
+            Ok(view)
+        } else {
+            Err("The Oh My Pi conversation changed".into())
+        }
+    }
+
     pub async fn omp_history(&self, chat_id: &str) -> Result<serde_json::Value, String> {
         let sender = lock(&self.inner.runs)
             .get(chat_id)

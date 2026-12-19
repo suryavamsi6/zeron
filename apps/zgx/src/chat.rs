@@ -1088,6 +1088,34 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         command(&text(&id), json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
+    let picker_view = view.clone();
+    host.async_action("chat.omp_model_browser", move |args| {
+        let allowed = crate::plugins::preview::refuse("chat.omp_model_browser");
+        let view = picker_view.clone();
+        async move {
+            allowed?;
+            let chat_id = args.field("session").map(text).filter(|id| plain_id(id))
+                .ok_or_else(|| "Open a local Oh My Pi conversation first.".to_owned())?;
+            let mode = args.field("mode").map(text).filter(|mode| matches!(mode.as_str(), "recent" | "roles"))
+                .ok_or_else(|| "Invalid live model browser mode".to_owned())?;
+            let generation = view.generation.get();
+            let current = || {
+                view.open_id().as_deref() == Some(chat_id.as_str())
+                    && !view.snapshot.get()
+                    && view.generation.get() == generation
+                    && CHATS.with(|c| c.chat(&chat_id).is_some_and(|chat| c.target(&chat).is_none()))
+            };
+            if !current() {
+                return Err("Open a local Oh My Pi conversation first.".into());
+            }
+            let reply = engine::get().call("OmpModelBrowser", json!({"chatId":chat_id,"mode":mode})).await?;
+            if current() {
+                Ok(json_value(reply))
+            } else {
+                Err("The open conversation changed.".into())
+            }
+        }
+    });
     host.async_action("chat.omp_history", |args| {
         let allowed = crate::plugins::preview::refuse("chat.omp_history");
         async move {
