@@ -14,6 +14,7 @@ local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
+local OmpHistory = require("@app/screens/chat/omp_history")
 local boundary = require("@app/screens/shell/boundary")
 
 local pictures = ReplyImages.for_session(function(): any
@@ -282,6 +283,7 @@ local function Session(id: Id?): Node
 				},
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
+		OmpHistory.view(which),
 		lanes.Overlay(),
 	}
 end

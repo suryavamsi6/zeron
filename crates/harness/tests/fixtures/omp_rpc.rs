@@ -403,6 +403,15 @@ fn main() {
                 response(&v, json!({"protocolVersion":2}));
                 V2.store(true, Ordering::SeqCst);
             }
+            "get_entries" => {
+                std::fs::write("history-request", "").unwrap();
+                response(&v, json!({"leafId":"b","entries":[
+                    {"id":"root","type":"message","message":{"role":"user","content":"First question"}},
+                    {"id":"out","type":"message","parentId":"root","message":{"role":"toolResult","content":"not shown"}},
+                    {"id":"a","type":"message","parentId":"out","message":{"role":"assistant","content":"Alternate reply"}},
+                    {"id":"b","type":"message","parentId":"root","message":{"role":"assistant","content":"Active reply"}},
+                ]}));
+            }
             "get_state" => {
                 if Path::new("silent-state").exists() && STATES.fetch_add(1, Ordering::SeqCst) > 0 {
                     continue;

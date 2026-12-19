@@ -4099,6 +4099,11 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "removed": removed }))
             }
+            methods::OMP_HISTORY => {
+                let p: StopWaitingParams = parse_params(params)?;
+                let view = self.sessions.omp_history(&p.chat_id).await.map_err(RpcError::Failed)?;
+                RpcReply::value(&view)
+            }
             methods::CONTROL_NATIVE_CHILD => {
                 let p: ControlNativeChildParams = parse_params(params)?;
                 use zeron_harness::NativeChildOperation;

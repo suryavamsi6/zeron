@@ -1088,6 +1088,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         command(&text(&id), json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
+    host.async_action("chat.omp_history", |args| {
+        let allowed = crate::plugins::preview::refuse("chat.omp_history");
+        async move {
+            allowed?;
+            let chat_id = args.field("session").map(text).filter(|id| plain_id(id))
+                .ok_or_else(|| "Open a local Oh My Pi conversation first.".to_owned())?;
+            let reply = engine::get().call("OmpHistory", json!({"chatId":chat_id})).await?;
+            Ok(json_value(reply))
+        }
+    });
     host.async_action("chat.native_child_control", |args| {
         let allowed = crate::plugins::preview::refuse("chat.native_child_control");
         async move {

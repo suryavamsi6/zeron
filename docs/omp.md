@@ -112,3 +112,16 @@ terminal. The edition does not bypass approvals or present file rewrites as
 session history operations. This preview runs OMP on this computer only;
 synced remote transcripts remain readable. It does not start Cloud agents or
 inherit the execution host of an older remote parent chat.
+
+### Conversation history preview
+
+With a local idle OMP 19.8.3+ runtime, open **Browse Oh My Pi conversation
+history** in the chat command palette. The read-only preview marks the current
+branch and can hide alternatives. It requests the flat OMP entry index to
+avoid deeply nested trees, and exposes only up to 200 recent user and assistant
+text excerpts. Tool results, internal reasoning and session paths are omitted.
+
+This preview does not rewind or restore workspace files. It also does not move
+the provider leaf or create a provider fork. Zeron's existing side-chat fork is
+a different feature; it is not a fork of a selected OMP journal entry. Closing
+the runtime disables this preview until a local OMP session is running again.
