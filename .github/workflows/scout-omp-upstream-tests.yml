@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: 0f545c6d2b5d6adcea0de28c9367400b17af3a5c
+          fetch-depth: 2
           persist-credentials: false
       - name: Verify pinned source and prepare Linux test dependencies
         shell: bash
