@@ -1,0 +1,36 @@
+name: Scout OMP history verification
+on:
+  push:
+    branches: ["scout/ci-omp-session-tree"]
+    paths: [".github/workflows/scout-omp-history-verification.yml"]
+permissions:
+  contents: read
+jobs:
+  pinned-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      LUAU_CXXFLAGS: "-DNDEBUG"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: "e25a01e716f07c3556976ae00fc3adb78cc6c3ae"
+          persist-credentials: false
+      - name: Check exact OMP history source
+        run: test "$(git rev-parse HEAD)" = "e25a01e716f07c3556976ae00fc3adb78cc6c3ae" && test "$(git rev-parse HEAD^{tree})" = "7a7303e6b0c011f94f195e4f9d9b69592fb4a75d"
+      - name: Install the upstream CI build prerequisites
+        run: bash scripts/ci/apt-install.sh libasound2-dev libfontconfig1-dev libfreetype6-dev pkg-config cmake mold
+      - name: Exercise the exact OMP parked history RPC fixture
+        run: cargo test --locked -p zeron-harness --features native-fixture --test omp_rpc conversation_history_queries_only_the_parked_omp_runtime
+      - name: Verify the bounded history projection
+        run: cargo test --locked -p zeron-harness --lib omp::history::tests
+      - name: Compile the OMP-only engine bridge
+        run: cargo check --locked -p zeron-engine --features omp-only
+      - name: Exercise native chat history dialog
+        run: |
+          bash scripts/ci/fetch-zgx-cli.sh
+          cd apps/zgx
+          ~/zgx-cli/bin/zgx test ui 'Oh My Pi conversation history' | tee /tmp/omp-history-ui.log
+          grep -Fx '1 passed, 0 failed' /tmp/omp-history-ui.log
