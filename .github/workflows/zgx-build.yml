@@ -202,6 +202,14 @@ jobs:
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: a2e720e38ad5a589d354ccc7333b3dd2e745ffe8
+          persist-credentials: false
+      - name: Assert isolated fork and exact release-candidate source
+        run: |
+          if ($env:GITHUB_REPOSITORY -ne 'suryavamsi6/zeron') { throw 'not the test fork' }
+          if ((git rev-parse HEAD) -ne 'a2e720e38ad5a589d354ccc7333b3dd2e745ffe8') { throw 'source commit mismatch' }
+
       - name: rust toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -250,10 +258,17 @@ jobs:
             if ($said -ne "zeron $env:ZGX_VERSION") { throw "the standalone .exe says '$said'" }
           } elseif (Test-Path -LiteralPath $standalone) { throw 'a beta has no standalone .exe' }
           Get-ChildItem target/package -File | Select-Object Name, Length
+      - name: Write source and checksums for this test build
+        run: |
+          Set-Content -Encoding ascii target/package/BUILD_SOURCE.txt "https://github.com/suryavamsi6/zeron/commit/a2e720e38ad5a589d354ccc7333b3dd2e745ffe8"
+          $sums = Get-ChildItem target/package -File | Where-Object { $_.Extension -in '.exe','.zip' } | Sort-Object Name | ForEach-Object { "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" }
+          Set-Content -Encoding ascii target/package/SHA256SUMS.txt $sums
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: zgx-windows-${{ runner.arch }}
           path: |
+            target/package/BUILD_SOURCE.txt
+            target/package/SHA256SUMS.txt
             target/package/*.zip
             target/package/*.exe
           if-no-files-found: error
