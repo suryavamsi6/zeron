@@ -1,0 +1,19 @@
+name: OMP workers Windows post-merge test build
+
+on:
+  push:
+    branches: ['scout/ci-omp-workers-main-a2e720e']
+    paths: ['.github/workflows/scout-omp-workers-test.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows-test:
+    if: github.repository == 'suryavamsi6/zeron'
+    uses: ./.github/workflows/zgx-build.yml
+    with:
+      version: '0.3.32'
+      platforms: windows
+      # The native packager requires an HTTPS feed; .invalid cannot serve updates.
+      windows-feed: https://omp-workers-preview.invalid/releases
