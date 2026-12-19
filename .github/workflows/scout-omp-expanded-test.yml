@@ -1,0 +1,207 @@
+name: Expanded OMP edition validation
+on:
+  push:
+    branches: [scout/ci-omp-only-expanded]
+    paths: [.github/workflows/scout-omp-expanded-test.yml]
+permissions:
+  contents: read
+env:
+  RELEASE_SOURCE: 37928e937d374602e6e774985e25ed941ea7fa7d
+jobs:
+  contracts:
+    if: github.repository == 'suryavamsi6/zeron'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 37928e937d374602e6e774985e25ed941ea7fa7d
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source and setup dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
+          git diff HEAD^ HEAD --check
+          bash scripts/ci/apt-install.sh libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake mold
+          echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: core
+          save-if: 'false'
+      - name: Run exact OMP fixtures for forms, history, aliases and worker controls
+        run: |
+          cargo test --locked -p zeron-harness --features native-fixture --test omp_rpc
+          cargo test --locked -p zeron-harness --lib omp
+      - name: Check the edition launch boundary, wire compatibility and isolated path
+        run: |
+          cargo test --locked -p zeron-proto --features omp-only edition_
+          cargo test --locked -p zeron-engine --features omp-only --lib edition_only_registers_local_oh_my_pi
+          cargo test --locked -p zeron-cli --features omp-only explicit_data_dir_needs_no_home
+      - name: Verify native child documents reopen with the OMP-only engine
+        run: |
+          cargo build --locked -p zeron-harness --features native-fixture --bin harness-omp-fixture
+          ZERON_OMP_WORKER_FIXTURE="$PWD/target/debug/harness-omp-fixture" \
+            cargo test --locked -p zeron-engine --features omp-only --test omp_worker_documents -- --ignored
+  desktop-ui:
+    if: github.repository == 'suryavamsi6/zeron'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 37928e937d374602e6e774985e25ed941ea7fa7d
+          persist-credentials: false
+      - name: Verify source and prepare the native Luau fixture runner
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
+          bash scripts/ci/fetch-zgx-cli.sh '72036e0f9f52f0042011cc0a363ab40b304dac0c'
+      - name: Run native OMP forms, history and model picker through the desktop surface
+        working-directory: apps/zgx
+        shell: bash
+        run: |
+          run_suite() {
+            local filter="$1" count="$2"
+            local log="$RUNNER_TEMP/omp-ui-result.log"
+            "$HOME/zgx-cli/bin/zgx" test ui "$filter" 2>&1 | tee "$log"
+            grep -Fx "$count passed, 0 failed" "$log"
+          }
+          run_suite 'Native OMP choices' 1
+          run_suite 'Oh My Pi conversation history' 1
+          run_suite 'Oh My Pi provider search' 3
+          run_suite 'model picker' 6
+  windows:
+    needs: [contracts, desktop-ui]
+    if: github.repository == 'suryavamsi6/zeron'
+    runs-on: windows-2022
+    timeout-minutes: 140
+    env:
+      EDITION_VERSION: 0.3.32-beta.250
+      ZERON_ENGINE_VERSION: 0.3.32-beta.250
+      LUAU_CXXFLAGS: -DNDEBUG
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 37928e937d374602e6e774985e25ed941ea7fa7d
+          persist-credentials: false
+      - name: Verify exact source
+        run: |
+          if ((git rev-parse HEAD) -cne $env:RELEASE_SOURCE) { throw 'source commit mismatch' }
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: zgx-beta
+          save-if: 'false'
+          workspaces: |
+            . -> target
+            apps/zgx -> target
+      - name: Build and package the OMP edition
+        run: |
+          cargo build --release --locked -p zeron --features omp-only
+          if ($LASTEXITCODE -ne 0) { throw 'OMP engine build failed' }
+          $engine = (Resolve-Path -LiteralPath './target/release/zeron.exe').Path
+          ./scripts/package-windows.ps1 -OmpEdition -ZgxVersion $env:EDITION_VERSION -ZgxEngine $engine -ReleasesUrl 'https://zeron-omp-preview.invalid/releases'
+      - name: Install clean and exercise the real Windows application offline
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = "zeron-omp-$env:EDITION_VERSION-windows-x86_64"
+          $setup = (Resolve-Path -LiteralPath "target/package/$package-setup.exe").Path
+          $install = Join-Path $env:LOCALAPPDATA 'Programs\Zeron OMP'
+          $log = Join-Path $env:RUNNER_TEMP 'omp-install.log'
+          if (Test-Path -LiteralPath $install) { throw 'preview location expected to be empty' }
+          $setupRule = 'zeron-omp-smoke-setup-offline'
+          try {
+            New-NetFirewallRule -Name $setupRule -DisplayName $setupRule -Direction Outbound -Action Block -Program ([IO.Path]::GetFullPath($setup)) -Profile Any | Out-Null
+            if ((Get-NetFirewallRule -Name $setupRule).Enabled -ne 'True') { throw 'setup outbound rule not active' }
+            $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOCLOSEAPPLICATIONS',('/LOG="' + $log + '"')) -PassThru
+            if (-not $p.WaitForExit(90000)) { $p.Kill($true); throw 'setup timed out' }
+            if ($p.ExitCode -ne 0) { Get-Content -LiteralPath $log -Tail 45; throw "setup failed: $($p.ExitCode)" }
+          } finally {
+            if (Get-NetFirewallRule -Name $setupRule -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -Name $setupRule }
+          }
+          $exe = Join-Path $install 'zeron.exe'
+          $engine = Join-Path $install "beta/$env:EDITION_VERSION/engine/zeron.exe"
+          foreach ($file in @($exe,$engine)) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "missing $file" }
+          }
+          $appCheck = Start-Process -FilePath $exe -ArgumentList '--verify-package' -PassThru
+          if (-not $appCheck.WaitForExit(20000)) { $appCheck.Kill($true); throw 'package verifier timed out' }
+          if ($appCheck.ExitCode -ne 0) { throw 'native package check failed' }
+          Add-Type @'
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class OmpPreviewWindows {
+            delegate bool EnumProc(IntPtr hwnd, IntPtr lparam);
+            [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr arg);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
+            [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder cls, int size);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder name, int size);
+            public static string[] Seen(uint expected) {
+              var results = new List<string>();
+              EnumWindows((hwnd, data) => {
+                GetWindowThreadProcessId(hwnd, out uint owner);
+                if (owner != expected || !IsWindowVisible(hwnd) || !GetWindowRect(hwnd, out Rect rect)) return true;
+                if (rect.right-rect.left < 150 || rect.bottom-rect.top < 100) return true;
+                var cls = new StringBuilder(256);
+                var title = new StringBuilder(256);
+                GetClassName(hwnd, cls, cls.Capacity);
+                GetWindowText(hwnd, title, title.Capacity);
+                if (cls.ToString() != "#32770" && !cls.ToString().Contains("Event Target"))
+                  results.Add(cls + " " + title + " " + (rect.right-rect.left) + "x" + (rect.bottom-rect.top));
+                return true;
+              }, IntPtr.Zero);
+              return results.ToArray();
+            }
+          }
+          '@
+          $blocked = [Collections.Generic.List[string]]::new()
+          $process = $null
+          try {
+            foreach ($binary in @($exe,$engine)) {
+              $rule = "zeron-omp-offline-smoke-" + $blocked.Count
+              New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Action Block -Program ([IO.Path]::GetFullPath($binary)) -Profile Any | Out-Null
+              $blocked.Add($rule)
+              if ((Get-NetFirewallRule -Name $rule).Enabled -ne 'True') { throw "outbound rule not active: $rule" }
+            }
+            $process = Start-Process -FilePath $exe -PassThru
+            $stop = [DateTime]::UtcNow.AddSeconds(55)
+            do {
+              Start-Sleep -Milliseconds 350
+              if ($process.HasExited) { throw "OMP app exited ($($process.ExitCode))" }
+              $windows = @([OmpPreviewWindows]::Seen([uint32]$process.Id))
+            } while ($windows.Count -eq 0 -and [DateTime]::UtcNow -lt $stop)
+            if ($windows.Count -eq 0) { throw 'no visible native app window; package verified but UI launch remains unverified' }
+            $proof = "Offline installation and visible native app launch passed with outbound network blocked: $($windows -join '; ')"
+            Set-Content -LiteralPath 'target/package/INSTALL_SMOKE.txt' -Encoding ascii -Value $proof
+            Write-Output $proof
+          } finally {
+            if ($null -ne $process -and -not $process.HasExited) { $process.Kill($true) }
+            foreach ($rule in $blocked) { Remove-NetFirewallRule -Name $rule }
+          }
+      - name: Record exact artifact provenance
+        run: |
+          "https://github.com/suryavamsi6/zeron/commit/$env:RELEASE_SOURCE" | Set-Content -LiteralPath 'target/package/BUILD_SOURCE.txt' -Encoding ascii
+          Get-ChildItem 'target/package' -File | Where-Object { $_.Name -like 'zeron-omp-*' } | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content -LiteralPath 'target/package/SHA256SUMS.txt' -Encoding ascii
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zeron-omp-expanded-windows-x64-tested
+          path: |
+            target/package/zeron-omp-*-setup.exe
+            target/package/zeron-omp-*.zip
+            target/package/BUILD_SOURCE.txt
+            target/package/SHA256SUMS.txt
+            target/package/INSTALL_SMOKE.txt
+          if-no-files-found: error
