@@ -200,14 +200,14 @@ pub enum SubagentStatus {
 impl SubagentStatus {
     pub fn from_completion(tool_id: &str, status: zeron_proto::DoneStatus) -> Self {
         use zeron_proto::DoneStatus;
-        // Match the Pi adapter's issued worker IDs. Other integrations keep
+        // Match the Pi and OMP adapters' issued worker IDs. Other integrations keep
         // their existing classification of cancellations.
-        let pi = tool_id.strip_prefix("pi_worker_").is_some_and(|id| {
+        let worker = tool_id.strip_prefix("pi_worker_").or_else(||tool_id.strip_prefix("omp_worker_")).is_some_and(|id| {
             id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         });
         match status {
             DoneStatus::Errored => Self::Failed,
-            DoneStatus::Interrupted if pi => Self::Interrupted,
+            DoneStatus::Interrupted if worker => Self::Interrupted,
             _ => Self::Done,
         }
     }
