@@ -1,0 +1,57 @@
+name: Isolated OMP live model browser (Linux)
+on:
+  push:
+    branches: ['scout/ci-omp-live-model-browser']
+permissions:
+  contents: read
+concurrency:
+  group: omp-live-model-browser-proof
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CI_CACHE_WRITE_TOKEN: ''
+jobs:
+  rust:
+    name: Locked OMP Runner and engine caller gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: c4b92046689471afdf7e20a6b49af2c3f231676f
+          persist-credentials: false
+      - name: Verify source and prepare Rust
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = "0b4fd04bb31ce8fd4c1e621290a6a9d87b49f911"
+          rustup toolchain install 1.100.1 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
+      - name: Test codec, real runner fixture and existing native RPC suite
+        run: |
+          cargo +1.100.1 test --locked -p zeron-harness --features native-fixture --lib --test omp_rpc model_browser
+          cargo +1.100.1 test --locked -p zeron-harness --features native-fixture --test omp_rpc
+      - name: Test exact local person-only caller gates
+        run: cargo +1.100.1 test --locked -p zeron-engine --lib omp_model_browser_denies_agent_peer_and_invalid_modes
+  ui:
+    name: Native read-only model menu and provider-search regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: c4b92046689471afdf7e20a6b49af2c3f231676f
+          persist-credentials: false
+      - name: Verify source and fetch pinned ZGX test CLI
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = "0b4fd04bb31ce8fd4c1e621290a6a9d87b49f911"
+          ZGX_CLI_ROOT="$RUNNER_TEMP/zgx-cli" bash scripts/ci/fetch-zgx-cli.sh
+      - name: Exercise native desktop UI routes
+        working-directory: apps/zgx
+        shell: bash
+        run: |
+          for scenario in "OMP live model browser" "Oh My Pi provider search" "moving between tabs" "long dropdown"; do
+            log="$RUNNER_TEMP/ui.log"
+            "$RUNNER_TEMP/zgx-cli/bin/zgx" test ui "$scenario" 2>&1 | tee "$log"
+            grep -Eq '^[1-9][0-9]* passed, 0 failed$' "$log"
+          done
