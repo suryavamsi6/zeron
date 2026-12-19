@@ -63,6 +63,8 @@ pub struct NativeChildRequest {
     pub response: oneshot::Sender<Result<(), String>>,
 }
 
+pub type OmpHistoryReply = oneshot::Sender<Result<serde_json::Value, String>>;
+
 #[derive(Default)]
 struct NativeChildren {
     sender: Option<mpsc::Sender<NativeChildRequest>>,
@@ -80,10 +82,19 @@ pub struct TurnControl {
     processes: std::sync::Arc<background::BackgroundWork>,
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     native_children: std::sync::Arc<std::sync::Mutex<NativeChildren>>,
+    omp_history: std::sync::Arc<std::sync::Mutex<Option<mpsc::Sender<OmpHistoryReply>>>>,
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl TurnControl {
+    pub fn set_omp_history(&self, tx: mpsc::Sender<OmpHistoryReply>) {
+        *self.omp_history.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
+    }
+
+    pub fn omp_history(&self) -> Option<mpsc::Sender<OmpHistoryReply>> {
+        self.omp_history.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|tx| !tx.is_closed()).cloned()
+    }
+
     pub fn enable_native_children(&self, sender: mpsc::Sender<NativeChildRequest>) {
         // A replaced runtime must not inherit the previous launch's live IDs.
         let mut children = self.native_children.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -132,6 +132,54 @@ impl Dialogs {
         });
         self.aborts.insert(key, task);
     }
+    /// True only if an active OMP run received a native choices-only question.
+    pub(crate) fn request_omp_form(&mut self, client: Client, frame: &Value) -> bool {
+        self.aborts.retain(|_, task| !task.is_finished());
+        while self.tasks.try_join_next().is_some() {}
+        let id = frame["id"].clone();
+        let key = id.as_str().filter(|key| {
+            !key.is_empty()
+                && key.len() <= 128
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        });
+        let (idle, duplicate) = {
+            let open = self.lock();
+            (open.is_empty(), open.contains(&id))
+        };
+        if duplicate {
+            self.cancel(&client);
+            return false;
+        }
+        if let (Some(key), Some(input), Some(form)) =
+            (key, &self.input, crate::omp::form::Form::from_frame(frame))
+            && idle
+        {
+            let answer = input(form.questions());
+            self.lock().push(id.clone());
+            let open = Arc::clone(&self.open);
+            let key = key.to_owned();
+            let task = self.tasks.spawn(async move {
+                let answers = answer.await.unwrap_or_default();
+                let response = match form.encode(&answers) {
+                    Some(data) => json!({"type":"extension_ui_response","id":id,"data":data}),
+                    None => json!({"type":"extension_ui_response","id":id,"cancelled":true}),
+                };
+                let mut open = open.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(index) = open.iter().position(|pending| *pending == id) {
+                    open.remove(index);
+                    let _ = client.send(response);
+                }
+            });
+            self.aborts.insert(key, task);
+            true
+        } else {
+            let _ = client.send(json!({"type":"extension_ui_response","id":id,"cancelled":true}));
+            false
+        }
+    }
+
     pub fn cancel(&mut self, client: &Client) {
         self.aborts.clear();
         self.tasks.abort_all();
@@ -250,6 +298,80 @@ mod tests {
             serde_json::from_str::<Value>(&reply).unwrap(),
             json!({"type":"extension_ui_response", "id":"stopped", "cancelled":true})
         );
+    }
+
+    #[tokio::test]
+    async fn an_untimed_native_omp_form_maps_explicit_choices_and_preserves_cancel() {
+        let (writer, peer) = tokio::io::duplex(4096);
+        let (_peer_writer, reader) = tokio::io::duplex(4096);
+        let transport = super::super::rpc::Transport::new("Oh My Pi", writer, reader);
+        let (bridge, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let mut dialogs = Dialogs::new("Oh My Pi");
+        dialogs.input = Some(Arc::new(move |questions| {
+            let (tx, rx) = oneshot::channel();
+            bridge.send((questions, tx)).unwrap();
+            rx
+        }));
+        let mut lines = BufReader::new(peer).lines();
+        let html = concat!(
+            "<form><fieldset><legend>Pick one</legend>",
+            "<label><input type='radio' name='item' value='r' checked> Red</label>",
+            "<label><input type='radio' name='item' value='b'> Blue</label></fieldset></form>"
+        );
+        for (id, chosen, expected) in [
+            (
+                "native-success",
+                Some("Blue"),
+                json!({"type":"extension_ui_response","id":"native-success","data":{"item":"b"}}),
+            ),
+            (
+                "native-cancel",
+                None,
+                json!({"type":"extension_ui_response","id":"native-cancel","cancelled":true}),
+            ),
+            (
+                "native-other",
+                Some("not listed"),
+                json!({"type":"extension_ui_response","id":"native-other","cancelled":true}),
+            ),
+        ] {
+            assert!(
+                dialogs.request_omp_form(transport.client.clone(), &json!({"id":id,"html":html}))
+            );
+            let (questions, reply) = requests.try_recv().unwrap();
+            assert!(questions[0].prefill.is_none());
+            reply
+                .send(
+                    chosen
+                        .into_iter()
+                        .map(|label| UserInputAnswer {
+                            question_id: questions[0].id.clone(),
+                            labels: vec![label.into()],
+                        })
+                        .collect(),
+                )
+                .unwrap();
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(1), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&reply).unwrap(), expected);
+        }
+        assert!(!dialogs.request_omp_form(
+            transport.client.clone(),
+            &json!({"id":"timed","html":html,"timeout":5000})
+        ));
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(1), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply).unwrap(),
+            json!({"type":"extension_ui_response","id":"timed","cancelled":true})
+        );
+        assert!(requests.try_recv().is_err(), "a timed dialog opened");
     }
 
     #[tokio::test]

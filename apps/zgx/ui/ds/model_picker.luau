@@ -82,6 +82,40 @@ local function ordered(m: Model): { Option }
 end
 local STARRED = "*starred"
 
+-- A local catalog subset of OMP's provider-qualified search. Do not reorder
+-- OMP rows or infer session-only Recent, role, or thinking data from this list.
+local function compact_id(text: string): string
+	return (string.gsub(string.lower(text), "[^%w]", ""))
+end
+
+local function omp_provider_match(model: Model?, query: string): boolean?
+	if #query > 512 then
+		return nil
+	end
+	local prefix, model_query = string.match(query, "^%s*([%w_.%-]+)/%s*(.-)%s*$")
+	if not prefix or not model_query then
+		return nil
+	end
+	local key = compact_id(prefix)
+	if key == "" then
+		return nil
+	end
+	local provider = if model then model.provider else nil
+	if not model or not provider or string.sub(compact_id(provider.id), 1, #key) ~= key then
+		return false
+	end
+	if model_query == "" then
+		return true
+	end
+	local head = "omp/" .. provider.id .. "/"
+	local id = if string.sub(model.value, 1, #head) == head then string.sub(model.value, #head + 1) else ""
+	local id_key = compact_id(model_query)
+	return string.find(string.lower(id), model_query, 1, true) ~= nil
+		or string.find(string.lower(model.label), model_query, 1, true) ~= nil
+		or (id_key ~= "" and (string.find(compact_id(id), id_key, 1, true) ~= nil
+			or string.find(compact_id(model.label), id_key, 1, true) ~= nil))
+end
+
 local FAVORITES = ui.persist("model_favorites", {} :: { [string]: boolean })
 
 local function read(given: any): any
@@ -816,6 +850,12 @@ return ui.component(function(props: Props): Node
 			end
 			local m = by_id:get()[item.value]
 			return m ~= nil and m.harness == viewed()
+		end,
+		search_match = function(item: Dropdown.Item, query: string): boolean?
+			if viewed() ~= "omp" then
+				return nil
+			end
+			return omp_provider_match(by_id:get()[item.value], query)
 		end,
 		trailing_item = star,
 		empty = function(q: string): Dropdown.Empty

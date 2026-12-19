@@ -999,6 +999,56 @@ async fn a_cancelled_unsupported_form_leaves_a_notice_in_the_transcript() {
 }
 
 #[tokio::test]
+async fn native_form_round_trips_an_explicit_choice_through_omp_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, tx, _) = controls();
+    c.request_input = Box::new(|questions| {
+        assert_eq!(questions.len(), 1);
+        let question = &questions[0];
+        assert_eq!(question.header, zeron_proto::OMP_NATIVE_FORM_HEADER);
+        assert_eq!(question.question, "Pick a colour");
+        assert_eq!(question.options, ["Red", "Blue"]);
+        assert!(question.prefill.is_none());
+        let (sender, receiver) = oneshot::channel();
+        sender
+            .send(vec![zeron_proto::UserInputAnswer {
+                question_id: question.id.clone(),
+                labels: vec!["Blue".into()],
+            }])
+            .unwrap();
+        receiver
+    });
+    let stream = harness()
+        .with_session_store(dir.path().join("index"))
+        .run(request(dir.path(), "/dialog form-native"), c)
+        .await
+        .unwrap();
+    // The live transport parks after Done while this sender is still open.
+    // Close it before collecting to EOF without weakening the reply checks.
+    drop(tx);
+    let events: Vec<_> =
+        tokio::time::timeout(Duration::from_secs(5), stream.map(Result::unwrap).collect())
+            .await
+            .unwrap();
+    let transcript = text(&events);
+    assert!(!transcript.contains("Zeron can't display"), "{transcript}");
+    let reply = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::TextDelta { text } => {
+                serde_json::from_str::<serde_json::Value>(text.trim()).ok()
+            }
+            _ => None,
+        })
+        .expect("form reply notification");
+    assert_eq!(
+        reply,
+        serde_json::json!({"type":"extension_ui_response","id":"native-form","data":{"colour":"b"}})
+    );
+    assert_eq!(dones(&events), vec![DoneStatus::Completed]);
+}
+
+#[tokio::test]
 async fn late_extension_notifications_do_not_reopen_completed_turns() {
     let dir = tempfile::tempdir().unwrap();
     let (c, tx, _) = controls();
@@ -1210,5 +1260,40 @@ async fn worker_controls_ack_only_the_live_worker_in_the_parent_rpc_session() {
         }
     }).await.unwrap();
     assert!(completed, "cancelling a child did not cancel the parent");
+    interrupt.cancel();
+}
+
+#[tokio::test]
+async fn conversation_history_queries_only_the_parked_omp_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness().with_session_store(dir.path().join("index"));
+    let (c, _steer, interrupt) = controls();
+    let turn = c.turn.clone();
+    let mut req = request(dir.path(), "history-fixture");
+    req.disable_native_subagents = true;
+    let mut stream = h.run(req, c).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = stream.next().await.unwrap().unwrap();
+            if matches!(event, AgentEvent::Done { status: DoneStatus::Completed, .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!dir.path().join("history-request").exists());
+    let sender = turn.omp_history().expect("history does not depend on workers");
+    let (tx, rx) = oneshot::channel();
+    sender.send(tx).await.unwrap();
+    let projected = tokio::time::timeout(Duration::from_secs(5), rx)
+        .await.unwrap().unwrap().unwrap();
+    let entries = projected["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[1]["parentId"], "root");
+    assert_eq!(entries[1]["active"], false);
+    assert_eq!(entries[2]["active"], true);
+    assert!(!projected.to_string().contains("not shown"));
+    assert!(dir.path().join("history-request").exists());
     interrupt.cancel();
 }

@@ -196,6 +196,7 @@ jobs:
             "Pi worker" \
             "Pi native workers" \
             "Pi delegation" \
+            "Native OMP choices" \
             "Stop interrupts the running turn" \
             "@ lists the session's files" \
             "a file picked goes as its mention" \

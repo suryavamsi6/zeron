@@ -33,6 +33,12 @@ global defaults. Commands come from `get_available_commands` and
 entries; OMP builtins such as `/compact` run natively and their output appears
 in the transcript.
 
+In the desktop Oh My Pi model tab, type `provider/` to narrow the existing
+catalog to providers by ID prefix, or `provider/model` to find an ID or label
+within those providers. This keeps the catalog's labels and order. It is not
+the live RPC picker's Recent or `@` quick-role view; use the Oh My Pi terminal
+for role-aware switching.
+
 Steering queues at a model step boundary and starts immediately when idle.
 Zeron always selects OMP's `all` steering mode, which OMP keeps per session, so
 messages queued before the next model call enter that call together. Each input
@@ -44,9 +50,15 @@ withdrawn queue, and terminates the owned process tree after a grace period.
 
 Extension and `ask` dialogs (`select`, `confirm`, `input`, `editor`) use Zeron
 questions; timeouts, OMP cancellations and interruption remove pending
-questions. OMP 19.1+ asks `ask` questions as one HTML `form`, which Zeron does
-not render. Zeron cancels the request without submitting defaults and puts a
-notice in the transcript. Use the Oh My Pi terminal to answer those forms.
+questions. For the OMP 19.8.3 `form` protocol, Zeron projects a narrow untimed
+subset into native choices: labelled radio and checkbox groups or select lists,
+inside fieldsets with plain-text legends. Each field needs an explicit choice;
+the composer cannot send free text as an answer. Pre-checked options
+and other defaults do not become choices on the user's behalf. Zeron does not
+render the HTML or open references. Timed forms, free-text or credential fields,
+and unsupported shapes are cancelled without answers; use the Oh My Pi terminal
+for those. If the host or transport stalls, Oh My Pi still owns its own timer and
+can apply its defaults independently; Zeron does not send `timedOut` for forms.
 Notifications and OMP error notices appear in the transcript.
 Terminal-only extension UI is not rendered.
 
@@ -107,8 +119,21 @@ design. Existing Zeron installations and their settings are not migrated.
 OMP's model backends, reasoning, sessions, slash commands, skills, tool
 calls, native worker transcripts and supported structured questions still
 work through the OMP adapter. OMP provider login, arbitrary extension UI,
-HTML forms, and TUI-only management commands still belong in the Oh My Pi
+unsupported forms, and TUI-only management commands still belong in the Oh My Pi
 terminal. The edition does not bypass approvals or present file rewrites as
 session history operations. This preview runs OMP on this computer only;
 synced remote transcripts remain readable. It does not start Cloud agents or
 inherit the execution host of an older remote parent chat.
+
+### Conversation history preview
+
+With a local idle OMP 19.8.3+ runtime, open **Browse Oh My Pi conversation
+history** in the chat command palette. The read-only preview marks the current
+branch and can hide alternatives. It requests the flat OMP entry index to
+avoid deeply nested trees, and exposes only up to 200 recent user and assistant
+text excerpts. Tool results, internal reasoning and session paths are omitted.
+
+This preview does not rewind or restore workspace files. It also does not move
+the provider leaf or create a provider fork. Zeron's existing side-chat fork is
+a different feature; it is not a fork of a selected OMP journal entry. Closing
+the runtime disables this preview until a local OMP session is running again.

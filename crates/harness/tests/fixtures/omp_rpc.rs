@@ -403,6 +403,15 @@ fn main() {
                 response(&v, json!({"protocolVersion":2}));
                 V2.store(true, Ordering::SeqCst);
             }
+            "get_entries" => {
+                std::fs::write("history-request", "").unwrap();
+                response(&v, json!({"leafId":"b","entries":[
+                    {"id":"root","type":"message","message":{"role":"user","content":"First question"}},
+                    {"id":"out","type":"message","parentId":"root","message":{"role":"toolResult","content":"not shown"}},
+                    {"id":"a","type":"message","parentId":"out","message":{"role":"assistant","content":"Alternate reply"}},
+                    {"id":"b","type":"message","parentId":"root","message":{"role":"assistant","content":"Active reply"}},
+                ]}));
+            }
             "get_state" => {
                 if Path::new("silent-state").exists() && STATES.fetch_add(1, Ordering::SeqCst) > 0 {
                     continue;
@@ -553,6 +562,18 @@ fn main() {
                 if text == "/noop" || text == "handled" {
                     ack(&v);
                     prompt_result(&id, false, "completed", true);
+                    continue;
+                }
+                if text == "/dialog form-native" {
+                    ack(&v);
+                    dialog = Some(id);
+                    let html = concat!(
+                        "<form><fieldset><legend>Pick a colour</legend>",
+                        "<label><input type='radio' name='colour' value='r' checked> Red</label>",
+                        "<label><input type='radio' name='colour' value='b'> Blue</label>",
+                        "</fieldset></form>"
+                    );
+                    emit(json!({"type":"extension_ui_request","id":"native-form","method":"form","html":html}));
                     continue;
                 }
                 if text.starts_with("/dialog") {

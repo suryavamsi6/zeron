@@ -986,6 +986,9 @@ pub struct ToolDiff {
     pub total_deletions: Option<u64>,
 }
 
+/// A reserved native question heading; an OMP form displays fixed choices only.
+pub const OMP_NATIVE_FORM_HEADER: &str = "Oh My Pi form";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserInputQuestion {

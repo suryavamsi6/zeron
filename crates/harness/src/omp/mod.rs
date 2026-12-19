@@ -1,4 +1,6 @@
 mod catalog;
+pub(crate) mod form;
+mod history;
 pub(crate) mod sessions;
 mod workers;
 
@@ -373,9 +375,9 @@ impl Harness for OmpHarness {
         args.extend(crate::pi::append_system_prompt_args(&request));
         // OMP's ready frame advertises transport features, not worker controls.
         // Use the same version probe as launch and fail closed on unknown versions.
-        let worker_controls = !request.disable_native_subagents
-            && self.resolve_executable().ok().and_then(|path| crate::executable::binary_version(&path))
-                .is_some_and(|version| version >= MIN_WORKER_CONTROL_VERSION);
+        let supported = self.resolve_executable().ok().and_then(|path| crate::executable::binary_version(&path))
+            .is_some_and(|version| version >= MIN_WORKER_CONTROL_VERSION);
+        let worker_controls = supported && !request.disable_native_subagents;
         let process = self.spawn(
             Path::new(&request.cwd),
             &args,
@@ -388,6 +390,8 @@ impl Harness for OmpHarness {
         let interrupt_grace = self.interrupt_grace;
         tokio::spawn(async move {
             let turn_control = controls.turn.clone();
+            let (history_tx, mut history_rx) = mpsc::channel(1);
+            if supported { turn_control.set_omp_history(history_tx); }
             let (worker_tx, mut worker_rx) = mpsc::channel(MAX_WORKER_REQUESTS);
             let mut runner = Runner {
                 store,
@@ -399,6 +403,7 @@ impl Harness for OmpHarness {
                 watching_workers: false,
                 worker_tx: worker_controls.then_some(worker_tx),
                 worker_pending: HashMap::new(),
+                history_pending: None,
                 worker_visible: HashSet::new(),
                 turn_control,
                 active: true,
@@ -428,7 +433,7 @@ impl Harness for OmpHarness {
             runner.process.dialogs.input = Some(std::sync::Arc::from(request_input));
             let consumer = runner.tx.clone();
             let result = tokio::select! {
-                result=runner.run(&mut steering, &mut worker_rx)=>result,
+                result=runner.run(&mut steering, &mut worker_rx, &mut history_rx)=>result,
                 _=interrupt.cancelled()=>{ runner.interrupt(interrupt_grace).await; Ok(()) },
                 _=consumer.closed()=>Ok(()),
             };
@@ -462,6 +467,7 @@ struct Runner {
     watching_workers: bool,
     worker_tx: Option<mpsc::Sender<NativeChildRequest>>,
     worker_pending: HashMap<String, PendingWorker>,
+    history_pending: Option<(String, tokio::time::Instant, crate::OmpHistoryReply)>,
     worker_visible: HashSet<String>,
     turn_control: TurnControl,
     active: bool,
@@ -789,6 +795,7 @@ impl Runner {
         &mut self,
         steering: &mut mpsc::Receiver<crate::SteerMessage>,
         worker_rx: &mut mpsc::Receiver<NativeChildRequest>,
+        history_rx: &mut mpsc::Receiver<crate::OmpHistoryReply>,
     ) -> Result<(), HarnessError> {
         let mut backlog = vec![];
         let state = tokio::time::timeout(Duration::from_secs(120), self.bootstrap(&mut backlog))
@@ -832,6 +839,7 @@ impl Runner {
             .await;
         self.opener = Some(self.submit(self.request.prompt.clone(), images)?);
         let mut open = true;
+        let mut history_open = true;
         loop {
             if self.unacked.is_empty()
                 && let Some(steer) = self.queued.pop_front()
@@ -876,7 +884,23 @@ impl Runner {
                 .as_ref()
                 .map_or_else(tokio::time::Instant::now, |(_, deadline)| *deadline);
             let worker_deadline = self.worker_pending.values().map(|p| p.deadline).min();
+            let history_deadline = self.history_pending.as_ref().map(|(_, at, _)| *at);
             tokio::select! {
+                history=history_rx.recv(), if history_open => match history {
+                    Some(reply) if !self.active && self.history_pending.is_none() && !reply.is_closed() => {
+                        match self.process.transport.client.request(json!({"type":"get_entries"})) {
+                            Ok(id) => self.history_pending = Some((id, tokio::time::Instant::now() + Duration::from_secs(8), reply)),
+                            Err(_) => { let _ = reply.send(Err("Oh My Pi history is unavailable".into())); }
+                        }
+                    },
+                    Some(reply) => { let _ = reply.send(Err("Wait until Oh My Pi finishes this turn".into())); }
+                    None => history_open = false,
+                },
+                _=tokio::time::sleep_until(history_deadline.unwrap_or(deadline)), if history_deadline.is_some() => {
+                    if let Some((_, _, reply)) = self.history_pending.take() {
+                        let _ = reply.send(Err("Timed out loading Oh My Pi history".into()));
+                    }
+                },
                 child=worker_rx.recv(),if self.worker_tx.is_some()=>{
                     if let Some(child) = child { self.request_worker_control(child); }
                 },
@@ -1011,19 +1035,22 @@ impl Runner {
                     return Ok(());
                 }
                 self.begin_parked_command().await?;
-                self.process
-                    .dialogs
-                    .request(self.process.transport.client.clone(), &frame);
-                if frame["method"] == "notify" {
-                    self.emit(AgentEvent::TextDelta {
-                        text: format!("\n{}\n", string(&frame, "message")),
-                    })
-                    .await?;
-                } else if frame["method"] == "form" {
-                    self.emit(AgentEvent::TextDelta {
-                        text: FORM_NOTICE.into(),
-                    })
-                    .await?;
+                let client = self.process.transport.client.clone();
+                if frame["method"] == "form" {
+                    if !self.process.dialogs.request_omp_form(client, &frame) {
+                        self.emit(AgentEvent::TextDelta {
+                            text: FORM_NOTICE.into(),
+                        })
+                        .await?;
+                    }
+                } else {
+                    self.process.dialogs.request(client, &frame);
+                    if frame["method"] == "notify" {
+                        self.emit(AgentEvent::TextDelta {
+                            text: format!("\n{}\n", string(&frame, "message")),
+                        })
+                        .await?;
+                    }
                 }
                 return Ok(());
             }
@@ -1061,6 +1088,17 @@ impl Runner {
                     )));
                 }
                 let id = string(&frame, "id").to_owned();
+                if self.history_pending.as_ref().is_some_and(|(pending, _, _)| pending == &id)
+                    && let Some((_, _, reply)) = self.history_pending.take()
+                {
+                    let data = if frame["command"] == "get_entries" && frame["success"] == true {
+                        history::project(&frame["data"]).map_err(str::to_owned)
+                    } else {
+                        Err("Oh My Pi could not load conversation history".into())
+                    };
+                    let _ = reply.send(data);
+                    return Ok(());
+                }
                 if let Some(pending) = self.worker_pending.remove(&id) {
                     let response = if frame["command"] != pending.command {
                         Err("Oh My Pi returned a mismatched worker acknowledgment".into())

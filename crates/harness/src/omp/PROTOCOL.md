@@ -9,14 +9,16 @@ only where it differs from `../pi/PROTOCOL.md`. Upstream reference:
 ## Launch
 
 - `--no-themes` is not an OMP flag (unknown flags exit), so it is not passed.
-- `--mode rpc-ui` enables the tool UI context, so the agent's `ask` tool reaches
-  Zeron as dialogs. From 19.1.0 it sends one `form` request (an HTML `<form>`)
-  per call, and an unanswered `form` blocks the call: Zeron answers it at once
-  with `{cancelled:true, timedOut:true}`, so OMP submits the form's defaults
-  and the turn goes on (a bare `cancelled` aborts the turn). The form is not
-  shown; a one-line notice in the transcript says its default answers were
-  used. Older releases send `select` / `editor`, which Zeron asks.
-  `set_ask_dialog` is not enabled.
+- `--mode rpc-ui` enables tool dialogs. The OMP 19.8.3 Ask tool sends `form` with
+  an HTML string, not a typed `ask` request. Zeron accepts only untimed forms in
+  a bounded grammar: one form, up to six named fieldsets with plain-text legends,
+  each holding labelled radio or checkbox options or a select. There are no HTML,
+  JS, links, preselected choices, or text-entry fields in the native display.
+  Explicit selections map to `data` with exact names/values and scalar or array
+  shapes. Malformed, timed, or unsupported forms are answered with plain
+  `{cancelled:true}`, never `timedOut`. OMP owns its independent timeout behavior
+  if a caller supplies a deadline and the host or transport stalls.
+  The separate extension-only `set_ask_dialog` remains disabled.
 - `RunRequest::system_instructions` (Zeron's CLI-first instructions) ride
   `--append-system-prompt`, as on Pi. OMP then skips the user's
   `APPEND_SYSTEM.md` for that run.

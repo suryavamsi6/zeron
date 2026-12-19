@@ -996,6 +996,19 @@ impl SessionsEngine {
         }
     }
 
+    pub async fn omp_history(&self, chat_id: &str) -> Result<serde_json::Value, String> {
+        let sender = lock(&self.inner.runs)
+            .get(chat_id)
+            .filter(|run| !run.retiring.load(std::sync::atomic::Ordering::Acquire))
+            .and_then(|run| run.turn.omp_history())
+            .ok_or_else(|| "No active Oh My Pi 19.8.3+ runtime for this conversation".to_owned())?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        sender.try_send(send).map_err(|_| "Oh My Pi history is busy".to_owned())?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), receive).await
+            .map_err(|_| "Timed out loading Oh My Pi history".to_owned())?
+            .map_err(|_| "The Oh My Pi runtime disconnected".to_owned())?
+    }
+
     pub async fn control_native_child(
         &self,
         chat_id: &str,

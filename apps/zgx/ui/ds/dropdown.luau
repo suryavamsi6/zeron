@@ -58,6 +58,8 @@ export type Props = {
 	roll_in_panel: boolean?,
 	search: (string | Message | boolean | () -> string)?,
 	filter: ((item: Item) -> boolean)?,
+	-- Returning nil retains the ordinary label and hint search for this item.
+	search_match: ((item: Item, query: string) -> boolean?)?,
 	on_open: (() -> ())?,
 	open_with: State<number>?,
 	showing: State<boolean>?,
@@ -429,11 +431,14 @@ return ui.component(function(props: Props): Node
 		for _, raw in items() do
 			if type(raw) == "table" then
 				local item = normalize_item(raw)
-				if (keep == nil or keep(item)) and found(item, q) then
-					local k = key_of(item)
-					if not seen[k] then
-						seen[k] = true
-						table.insert(out, item)
+				if keep == nil or keep(item) then
+					local matches = if props.search_match then props.search_match(item, q) else nil
+					if matches == true or (matches == nil and found(item, q)) then
+						local k = key_of(item)
+						if not seen[k] then
+							seen[k] = true
+							table.insert(out, item)
+						end
 					end
 				end
 			end

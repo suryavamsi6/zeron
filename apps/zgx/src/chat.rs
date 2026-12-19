@@ -1088,6 +1088,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         command(&text(&id), json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
+    host.async_action("chat.omp_history", |args| {
+        let allowed = crate::plugins::preview::refuse("chat.omp_history");
+        async move {
+            allowed?;
+            let chat_id = args.field("session").map(text).filter(|id| plain_id(id))
+                .ok_or_else(|| "Open a local Oh My Pi conversation first.".to_owned())?;
+            let reply = engine::get().call("OmpHistory", json!({"chatId":chat_id})).await?;
+            Ok(json_value(reply))
+        }
+    });
     host.async_action("chat.native_child_control", |args| {
         let allowed = crate::plugins::preview::refuse("chat.native_child_control");
         async move {
@@ -4191,6 +4201,10 @@ impl View {
                 .map(|p| p["questions"].as_array().cloned().unwrap_or_default())
                 .ok_or("missing")?
         };
+        let choice_only = questions.iter().any(omp_form_choices);
+        if choice_only && matches!(decision.as_str(), "once" | "always") {
+            return Err("missing");
+        }
         let answers: Vec<Json> = match decision.as_str() {
             "once" | "always" => single(&questions, "Yes"),
             "deny" if is_approval(&questions) => single(&questions, "No"),
@@ -4204,7 +4218,7 @@ impl View {
                     .map(text)
                     .collect();
                 let typed = args.field("text").map(text).unwrap_or_default();
-                if labels.is_empty() && !typed.trim().is_empty() {
+                if !choice_only && labels.is_empty() && !typed.trim().is_empty() {
                     labels.push(typed.trim().to_owned());
                 }
                 let done = {
@@ -4215,7 +4229,21 @@ impl View {
                         open.answers.clear();
                     }
                     let page = open.answers.len();
-                    let qid = questions.get(page).and_then(|q| q["id"].as_str()).unwrap_or_default();
+                    let question = questions.get(page).ok_or("missing")?;
+                    let qid = question["id"].as_str().ok_or("missing")?;
+                    if choice_only {
+                        let mut unique = std::collections::HashSet::new();
+                        let valid = question["options"].as_array().ok_or("missing")?;
+                        if labels.is_empty()
+                            || (question["multiSelect"] != true && labels.len() != 1)
+                            || labels.iter().any(|label| {
+                                !unique.insert(label)
+                                    || !valid.iter().any(|item| item.as_str() == Some(label.as_str()))
+                            })
+                        {
+                            return Err("missing");
+                        }
+                    }
                     open.answers.push((qid.to_owned(), labels));
                     open.answers.len() >= questions.len()
                 };
@@ -7147,6 +7175,10 @@ fn approval_parts<'a>(words: &'a str, note: Option<&str>) -> (Option<&'a str>, O
     (command, Some(detail))
 }
 
+fn omp_form_choices(question: &Json) -> bool {
+    question["header"].as_str() == Some(zeron_proto::OMP_NATIVE_FORM_HEADER)
+}
+
 fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let request = part["requestId"].as_str()?;
     let questions = part["questions"].as_array()?;
@@ -7184,6 +7216,7 @@ fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let mut question = vec![
         ("text", Value::from(q["question"].as_str().unwrap_or_default())),
         ("options", Value::List(options.into())),
+        ("choice_only", Value::Bool(omp_form_choices(q))),
         ("multi", Value::Bool(q["multiSelect"].as_bool() == Some(true))),
         ("page", Value::Num((page + 1) as f64)),
         ("pages", Value::Num(questions.len() as f64)),

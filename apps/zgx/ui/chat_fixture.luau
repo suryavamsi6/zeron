@@ -610,7 +610,11 @@ end
 stub.deny = function(id: string, request: string)
 	note(`deny:{id}:{request}`)
 end
-stub.answer = function() end
+stub.answer = function(id: string, request: string, answer: any)
+	if request == "omp_form" then
+		note(`native_form_answer:{id}:{table.concat(answer.values or {}, ",")}:{answer.text or ""}`)
+	end
+end
 local STEER_FAILS = ui.state("fixture_steer_fails", false)
 stub.queue = function(id: string, op: any, failed: (() -> ())?)
 	if op.op ~= "send" then
@@ -1016,6 +1020,27 @@ ui.command {
 							{ value = "main", label = "main", detail = "Straight onto the default branch." },
 							{ value = "fix", label = "A new branch", detail = "fix/render-loop, opened as a PR." },
 						},
+					},
+				},
+			})
+		end
+	end,
+}
+
+ui.command {
+	id = "ask_native_omp_form",
+	title = "Show semantically constrained native OMP choices",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "omp_form",
+					kind = "question",
+					question = {
+						header = "Oh My Pi form",
+						text = "Pick one explicit option",
+						choice_only = true,
+						options = {{value = "blue", label = "Blue"}, {value = "red", label = "Red"}},
 					},
 				},
 			})

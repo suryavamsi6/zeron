@@ -938,8 +938,12 @@ return ui.component(function(props: Props): Node
 		end
 		return n
 	end
+	local function choice_only(): boolean
+		local q = question()
+		return q ~= nil and q.choice_only == true
+	end
 	local function can_answer(): boolean
-		return picked() > 0 or has_text()
+		return picked() > 0 or (not choice_only() and has_text())
 	end
 	local function answer()
 		local q = question()
@@ -955,9 +959,11 @@ return ui.component(function(props: Props): Node
 			end
 		end
 		if props.on_answer then
-			props.on_answer({ values = values, text = value:peek() })
+			props.on_answer({ values = values, text = if q.choice_only then "" else value:peek() })
 		end
-		value:set("")
+		if not q.choice_only then
+			value:set("")
+		end
 	end
 	local function send()
 		if spoken and spoken.before_send() then
@@ -1654,7 +1660,9 @@ return ui.component(function(props: Props): Node
 	}
 
 	local function placeholder(): string
-		if question() then
+		if choice_only() then
+			return ""
+		elseif question() then
 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
 		elseif approval() then
 			return locale.s("ds.composer.placeholder.instead")
@@ -1851,7 +1859,9 @@ return ui.component(function(props: Props): Node
 				label = locale.t("ds.composer.message"),
 				placeholder = placeholder,
 				placeholder_color = "$text.tertiary",
-				read_only = disabled,
+				read_only = function()
+					return disabled() or choice_only()
+				end,
 				absolute = true,
 				left = 0,
 				top = 0,
@@ -1924,7 +1934,7 @@ return ui.component(function(props: Props): Node
 					local q = question()
 					if q then
 						local d = string.match(e.key, "^(%d)$")
-						if d and not has_text() and not e.cmd and not e.ctrl and not e.alt then
+						if d and (q.choice_only or not has_text()) and not e.cmd and not e.ctrl and not e.alt then
 							local o = q.options[tonumber(d) :: number]
 							if o and props.on_pick then
 								props.on_pick(o.value)

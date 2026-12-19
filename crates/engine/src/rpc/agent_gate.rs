@@ -65,6 +65,9 @@ impl EngineRpc {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
             return Ok(params);
         };
+        if method == methods::OMP_HISTORY {
+            return Err(refused("Only the person can browse native Oh My Pi history"));
+        }
         if matches!(method, methods::CONTROL_NATIVE_CHILD | methods::SET_NATIVE_SUBAGENTS) {
             return Err(refused("Only the person can directly control a native worker"));
         }
