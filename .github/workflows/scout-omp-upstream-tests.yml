@@ -1,0 +1,44 @@
+name: Upstream OMP contribution full test suites
+on:
+  push:
+    branches: [scout/ci-upstream-omp-0f545c6]
+    paths: [.github/workflows/scout-omp-upstream-tests.yml]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+jobs:
+  contributor-tests:
+    if: github.repository == 'suryavamsi6/zeron'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 0f545c6d2b5d6adcea0de28c9367400b17af3a5c
+          persist-credentials: false
+      - name: Verify pinned source and prepare Linux test dependencies
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 0f545c6d2b5d6adcea0de28c9367400b17af3a5c
+          git diff HEAD^ HEAD --check
+          rustup show active-toolchain || rustup toolchain install
+          bash scripts/ci/apt-install.sh libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake mold
+          echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: core
+          save-if: 'false'
+      - name: Full harness test suite
+        run: cargo test --locked -p zeron-harness
+      - name: Full engine library test suite
+        run: cargo test --locked -p zeron-engine --lib
+      - name: Full document library test suite
+        run: cargo test --locked -p zeron-doc --lib
+      - name: OMP worker persistence through genuine engine routing (local native fixture)
+        shell: bash
+        run: |
+          cargo build --locked -p zeron-harness --features native-fixture --bin harness-omp-fixture
+          ZERON_OMP_WORKER_FIXTURE="$PWD/target/debug/harness-omp-fixture" \
+            cargo test --locked -p zeron-engine --test omp_worker_documents -- --ignored
