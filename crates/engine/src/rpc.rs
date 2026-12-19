@@ -1256,6 +1256,14 @@ impl EngineRpc {
         reach: Option<zeron_proto::CloudReach>,
         config: Option<&ChatConfig>,
     ) -> Result<Option<CloudHost>, RpcError> {
+        if zeron_proto::edition::OMP_ONLY {
+            if cloud {
+                return Err(RpcError::Failed(zeron_proto::edition::UNAVAILABLE.into()));
+            }
+            // In particular, a child of a previously synced Cloud chat must
+            // not implicitly inherit that older device as its execution host.
+            return Ok(None);
+        }
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         let on_cloud = |device_id: &str| device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX);
         let elsewhere = |parent: &str| {
@@ -4526,7 +4534,7 @@ impl RpcService for EngineRpc {
                         MutateParams::CreateChat { config, cloud, device_id, .. } => {
                             if config.as_ref().is_some_and(|c| !zeron_proto::edition::permits(c.harness))
                                 || *cloud
-                                || device_id.as_deref().is_some_and(|id| zeron_proto::is_cloud_device(id, ""))
+                                || device_id.as_deref().is_some_and(|id| !id.is_empty() && id != self.doc_host.device_id())
                             {
                                 return Err(RpcError::Failed(zeron_proto::edition::UNAVAILABLE.into()));
                             }

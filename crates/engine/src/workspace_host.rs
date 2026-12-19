@@ -898,6 +898,14 @@ impl WorkspaceHost {
                 ));
             }
         };
+        if zeron_proto::edition::OMP_ONLY
+            && (host_device != self.inner.config.device_id
+                || config.as_ref().is_some_and(|config| !zeron_proto::edition::permits(config.harness)))
+        {
+            return Err(EngineError::Other(
+                "Zeron OMP may only create Oh My Pi chats on this computer.".into(),
+            ));
+        }
         let created_at = Utc::now();
         let cwd = match &space {
             Some(space) => cwd.unwrap_or_else(|| space.path.clone()),

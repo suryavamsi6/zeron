@@ -109,4 +109,6 @@ calls, native worker transcripts and supported structured questions still
 work through the OMP adapter. OMP provider login, arbitrary extension UI,
 HTML forms, and TUI-only management commands still belong in the Oh My Pi
 terminal. The edition does not bypass approvals or present file rewrites as
-session history operations. Zeron Cloud agents are not available in this edition.
+session history operations. This preview runs OMP on this computer only;
+synced remote transcripts remain readable. It does not start Cloud agents or
+inherit the execution host of an older remote parent chat.

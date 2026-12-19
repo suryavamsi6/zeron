@@ -97,6 +97,13 @@ async fn parallel_omp_child_documents_survive_a_complete_engine_restart() {
     };
     let chat = "chat-omp-workers";
     let first = core(true);
+    if zeron_proto::edition::OMP_ONLY {
+        assert!(first.workspace.create_chat_hosted(
+            "remote-child", None, Some("legacy-device"), None, None, None,
+            Some("legacy-parent".to_owned()), None,
+        ).is_err());
+        assert!(first.workspace.chat("remote-child").unwrap().is_none());
+    }
     let request: RunRequest = serde_json::from_value(
         serde_json::json!({"prompt":"worker-demo","cwd":work,"sandbox":"workspace-write"}),
     )

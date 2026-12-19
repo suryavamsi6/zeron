@@ -4388,6 +4388,13 @@ impl DocHost {
         if !zeron_proto::edition::OMP_ONLY {
             return Ok(());
         }
+        if let Some(workspace) = self.workspace()
+            && workspace.chat(chat_id)?.is_some_and(|chat| chat.device_id != self.device_id())
+        {
+            return Err(EngineError::Other(
+                "This edition runs Oh My Pi chats on this computer; remote transcripts are read-only.".into(),
+            ));
+        }
         if !zeron_proto::edition::permits(self.harness_for(chat_id))
             || requested.is_some_and(|id| !zeron_proto::edition::permits(id))
         {
