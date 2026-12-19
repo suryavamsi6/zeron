@@ -1328,7 +1328,20 @@ function M.Card(c: CardProps): Node
 		else function()
 			return (given :: string?) or "idle"
 		end
-	local note = if c.note
+	-- Oh My Pi owns its account pool. A generic host can still advertise
+	-- can_add, but neither the regular app nor OMP Edition can add one here.
+	local own_omp_accounts = provider.id == "omp"
+	local note = if own_omp_accounts
+		then ui.column {
+			w_full = true,
+			rule(),
+			Settings.Row {
+				label = locale.t("ds.provider_card.omp_accounts_title"),
+				description = locale.t("ds.provider_card.omp_accounts_terminal"),
+				lead = M.disc(Icon { name = "terminal", size = 16 }),
+			},
+		}
+		elseif c.note
 		then ui.show(function(): boolean
 			return (c.note :: any)() ~= nil
 		end, ui.column {
@@ -1349,7 +1362,7 @@ function M.Card(c: CardProps): Node
 		}
 	end
 	local function adds(): boolean
-		return c.can_add == nil or c.can_add()
+		return not own_omp_accounts and (c.can_add == nil or c.can_add())
 	end
 	return Settings.Group {
 		ui.column { w_full = true, head, note, list },

@@ -952,6 +952,8 @@
       "use_reset": "Use a reset",
       "connect": "Connect a {name} account",
       "add_account": "Add account",
+      "omp_accounts_title": "Oh My Pi manages its accounts",
+      "omp_accounts_terminal": "Run omp login in your terminal to sign in. Zeron does not manage or list these accounts.",
       "how_it_signs_in": "How it signs in on Cloud",
       "signing_in_to": "Signing in to {name}",
       "signing_in_hint": "Waiting for you to finish in the browser. Nothing changes until you switch.",

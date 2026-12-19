@@ -9,7 +9,9 @@ see [Pi native RPC](pi.md) for the shared behavior.
 
 Install with `curl -fsSL https://omp.sh/install | sh` (Windows:
 `irm https://omp.sh/install.ps1 | iex`) and sign in with `omp login`. Zeron
-does not manage OMP credentials, so OMP has no Accounts section. `OMP_EXECUTABLE`
+does not manage OMP credentials. **Settings → Providers → Oh My Pi** points
+you to the terminal instead of offering an account action Zeron cannot complete.
+Use the same OMP installation and profile used by the desktop. `OMP_EXECUTABLE`
 selects an explicit executable; otherwise Zeron uses its usual PATH, login-shell
 and install-dir discovery (`~/.local/bin`, `~/.bun/bin`, and
 `%LOCALAPPDATA%\omp` on Windows). The agent directory follows OMP: a named
@@ -40,6 +42,7 @@ a live model list. In a local, idle and connected Oh My Pi 19.8.3+ chat,
 select **Browse live models** from the Oh My Pi model picker to inspect
 Recent and Quick roles in OMP order. That browser is read-only: use the normal
 picker for model changes or the Oh My Pi terminal for role-aware switching.
+The live list does not identify the active role or manage its assignments.
 
 Steering queues at a model step boundary and starts immediately when idle.
 Zeron always selects OMP's `all` steering mode, which OMP keeps per session, so
@@ -120,10 +123,12 @@ design. Existing Zeron installations and their settings are not migrated.
 
 OMP's model backends, reasoning, sessions, slash commands, skills, tool
 calls, native worker transcripts and supported structured questions still
-work through the OMP adapter. OMP provider login, arbitrary extension UI,
-unsupported forms, and TUI-only management commands still belong in the Oh My Pi
-terminal. The edition does not bypass approvals or present file rewrites as
-session history operations. This preview runs OMP on this computer only;
+work through the OMP adapter. Provider sign-in and sign-out belong to OMP; Zeron does not display linked
+accounts, provider usage or quota. Arbitrary extension UI, unsupported forms,
+and TUI-only management commands still belong in the Oh My Pi terminal. Zeron
+does not launch the terminal workflow or start a sign-in on your behalf. The
+edition does not bypass approvals or present file rewrites as session history
+operations. This preview runs OMP on this computer only;
 synced remote transcripts remain readable. It does not start Cloud agents or
 inherit the execution host of an older remote parent chat.
 
