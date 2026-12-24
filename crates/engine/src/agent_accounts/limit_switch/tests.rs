@@ -262,8 +262,10 @@ async fn same_harness_then_cross_harness_switch_preserves_original_from_config()
         harness: HarnessId::ClaudeCode,
         model: Some("claude-sonnet".into()),
         reasoning: None,
+        unrecognized_reasoning: None,
         model_options: Default::default(),
         sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+        unrecognized_sandbox: None,
         access: Default::default(),
         plan: false,
     };

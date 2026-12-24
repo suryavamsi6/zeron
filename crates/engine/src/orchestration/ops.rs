@@ -1139,8 +1139,10 @@ impl EngineRpc {
             harness,
             model: model.filter(|m| !m.trim().is_empty()),
             reasoning: None,
+            unrecognized_reasoning: None,
             model_options: Default::default(),
             sandbox,
+            unrecognized_sandbox: None,
             access,
             plan: false,
         };
