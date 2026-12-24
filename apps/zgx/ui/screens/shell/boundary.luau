@@ -16,8 +16,9 @@ local function failed(module: string, why: string?)
 	M.failures:set(now)
 end
 
-function M.load(module: string): (any, string?)
+function M.load(module: string, loader: (() -> any)?): (any, string?)
 	local ok, found = pcall(function()
+		if loader then return loader() end
 		return (require :: any)(module)
 	end)
 	if ok then
@@ -84,14 +85,14 @@ local function count(module: string, by: number)
 	M.mounted:set(now)
 end
 
-type ScreenProps = { name: Name, module: string, build: (any) -> Node }
+type ScreenProps = { name: Name, module: string, build: (any) -> Node, loader: (() -> any)? }
 local Screen = ui.component(function(props: ScreenProps): Node
 	local name, module = props.name, props.module
 	count(module, 1)
 	ui.on_cleanup(function()
 		count(module, -1)
 	end)
-	local found, why = M.load(module)
+	local found, why = M.load(module, props.loader)
 	if found == nil then
 		return instead(name, module, why or "it didn't load")
 	end
@@ -105,9 +106,9 @@ local Screen = ui.component(function(props: ScreenProps): Node
 	return instead(name, module, reason)
 end)
 
-function M.screen(name: Name, module: string, build: (any) -> Node, opts: { pass: boolean? }?): Node
+function M.screen(name: Name, module: string, build: (any) -> Node, opts: { pass: boolean?, loader: (() -> any)? }?): Node
 	local function one(): Node
-		return Screen { name = name, module = module, build = build }
+		return Screen { name = name, module = module, build = build, loader = if opts then opts.loader else nil }
 	end
 	if opts and opts.pass then
 		return one()

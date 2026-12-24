@@ -31,6 +31,7 @@ A plugin is a folder: `zeron-plugin.json` (its manifest), `init.luau` (its code)
 - `mcp`: `{ "command": "./bin/server", "args": ["--quiet"], "env": { "LOG": "off" } }`, a program of its own that Zeron starts as an MCP server beside your agents on this device, named `plugin-<id>`. `command` is required: `./…` is a file in your plugin's folder, anything else runs as named. `args` is a list of text, `env` names and text values. Needs `"native"`.
 - `settings_description`: a line under your settings page's title, in place of Zeron's own. Plain text, 200 characters at most; line breaks and runs of spaces become one space.
 - `author`: your name, as text. Optional. It's kept in the manifest (and signed with it), but Zeron never shows it as who made the plugin: that comes from the signature (see [Who made it](#who-made-it)).
+- `switch`: `{ "default": "off", "scope": "account" }`, how its on/off switch behaves. For Zeron's own plugins only (shipped in the app's `plugins-builtin/`); anyone else's ignores it and is on once allowed, on that device. `default`: `"on"` (the default) or `"off"`, what it is until someone turns it on or off; nothing is saved for a default, so it holds on a fresh install and on an upgrade alike. `scope`: `"device"` (the default) keeps the switch per device, in that engine's plugin state; `"account"` makes it one switch for the whole account: Settings → Plugins on any device sets it, it syncs, and every engine of the account follows it, headless and Cloud ones included, even with none of the plugin's files (a Cloud machine reads it but can't set it). A device's own choice made before counts for nothing once the switch is the account's. Anything else in `switch` breaks the manifest. The plugin list says so on the item: `"scope": "account"` and `"default_off": true`, beside its `status` as it is in effect.
 - `signature`: Zeron writes it when it signs the plugin; never write it yourself. `{ "key", "files", "sig" }`: `key` is the signer's public key (ed25519, base64url), `files` each file's path and its SHA-256 (hex), and `sig` the signature over the manifest with `key` and `files` in it. `files` covers every file in the folder except the manifest and anything whose name starts with a dot. Changing any file, or the manifest, breaks the signature until it's signed again.
 
 Your own plugins are signed as yours, and re-signed and reloaded each time you save.
@@ -697,6 +698,35 @@ A plugin you wrote that shows as Unverified here (one you copied in unsigned, sa
 - What you grant, it has. A plugin with `commands`, `native` or `service` runs programs as you, so it can do anything you can. Grant those only to a plugin you trust.
 - Only you allow a plugin, in Zeron's window. An agent can make and install plugins, but never allow one for you.
 - Code already running as you on your computer (for example an agent with a shell) is trusted the same as you. Zeron doesn't try to confine it.
+
+## Zeron's own plugins
+
+Zeron ships some of its features as plugins, in the app's `plugins-builtin/` folder beside `ui/`: Git, GitHub, Parallax scenes and Orchestrators. They're listed "by Zeron", allowed what they ask with no sheet, and turned off (never removed) in Settings → Plugins. `"switch": { "default": "off", "scope": "account" }` in one's manifest keeps it off until it's turned on, with one switch for the whole account (see `switch` above).
+
+From a shell, `zeron plugin on <id>` and `zeron plugin off <id>` set the same switch on the running Zeron (`SetPluginOff`), for any plugin you've allowed as well as Zeron's own, and say what's in effect: `Orchestrators is on for your whole account.`, or `… on this device.` for a device's own switch. Turning on one that's on already is fine. They fail, with the engine's words, for an id it doesn't know (Zeron's own are known once Zeron's window has opened), one waiting for you to allow it, and an account's switch asked of a Cloud machine. `zeron plugin list` says `on` or `off` on each line, and `account` after it for an account's switch.
+
+Most are plugins like yours, built only from what any plugin can use. One that is a large part of the app itself (Orchestrators: its screens, their stores, the Control room) runs instead as the app's own code, as a **bundled built-in**:
+
+- **What it is.** The engine-verified built-in plugin from the shipped package, scoped to the account. The window additionally verifies the bundled identity and runs only the upstream authorized snapshot.
+- **No dynamic root privileges.** Orchestrators' reviewed UI resides in the app's own source tree. Its plugin entry is inert. It receives no ability to replace app modules, no special script capability, and no permission bypass.
+- **How the app reaches it.** The gated `@account/plugins` module lazily loads the static app-owned `ui/builtin/orchestrators.luau` through a relative import. The independent Rust account switch guards its RPC actions.
+- **Hooks in the app's own code.** Some entry points live in the app's files, where no plugin API reaches (the command palette, the sidebar's rows, the transcript, the composer). Each is gated:
+
+  ```lua
+  local plugins = require("@account/plugins")
+  -- In a build or a computed it's followed: a toggle shows or hides it in place.
+  ui.show(function() return plugins.on("orchestrators") end, ...)
+  -- Its app-side module, or nil (off, not loaded, or failed and set aside).
+  local orch = plugins.module("orchestrators")
+  if orch then orch.proof.label() end
+  ```
+
+  `plugins.on(id)` reads the shared value `plugins.on` (`{ [id] = true }`), which the window sets from the engine's list: on there, and loaded here (`Bridge::publish_on`). Turning it off in Settings → Plugins needs no restart: the account switch closes the streams, the app no longer exposes its module, and the gated hooks go.
+
+  A built-in's module, and the parts its hooks read where they're tracked (`preload` in `@account/plugins`), are loaded outside any build or effect: as the window loads if it's on by then, else a frame after it's turned on; it reads as on only once they are. zgx gives what a module makes as it loads (its effects, its computeds) to whatever runs as it's first required, so a part first required inside a computed would lose them when that computed runs again. A hook never requires a part's module by its path, and reads `plugins.peek(id)` (the window's word, untracked) only for what a load declares once (a command and its key). Gated today: the sidebar's Control room row, Orchestrators section, crew marks and view menu groups; the routes and pages; the chat page's progress line; the transcript's engine blocks and crew updates; a paused card's held queue; the Control room's references on a composer; the palette's entries; the Control room's keys and the dialogs; the chat menu's Make orchestrator and Add to board; Settings → Orchestration; the gallery's Orchestration groups.
+- **Files.** `plugins-builtin/orchestrators/zeron-plugin.json` carries the default-off account switch. Its `init.luau` is inert. The app modules are in `ui/`, with a lazy index in `ui/builtin/orchestrators.luau`.
+
+**Tests.** `scripts/ci/test-zgx.sh ui` includes the built-in's fixture tests, which switch the static UI off/on/off. `src/plugins/bundled_tests.rs` verifies the gated identity and snapshot path, including rejected forged and disabled items.
 
 ## Three examples
 

@@ -885,6 +885,19 @@ struct Inner {
     instance_id: String,
     device_name: Mutex<String>,
     workspace: Mutex<Option<crate::WorkspaceHost>>,
+    /// The account's plugin switches (the workspace's `pluginSwitches`
+    /// rows), for plugins whose switch is the account's.
+    switches: Mutex<Option<watch::Receiver<std::collections::BTreeMap<String, bool>>>>,
+    /// Whether each plugin watched by id (`Plugins::watch`) is on.
+    on_watches: Mutex<HashMap<String, watch::Sender<bool>>>,
+    /// `(on, disable_gen)` for each plugin watched by `Plugins::watch_state`:
+    /// `disable_gen` increments on every `true -> false` transition so quick
+    /// disable/re-enable flips are never coalesced away by a Tokio watch.
+    on_state_watches: Mutex<HashMap<String, watch::Sender<(bool, u64)>>>,
+    /// Shared synchronous gate serializing plugin switch publication with
+    /// orchestration send-admission checks (`queue_gate -> switch_gate -> runs/update_lock`;
+    /// `plugins.snapshot -> switch_gate -> watch::Sender`).
+    switch_gate: Arc<Mutex<()>>,
     directory: Mutex<Option<Arc<dyn KeyDirectory>>>,
     can_look_up: Arc<tokio::sync::Notify>,
     #[cfg(test)]
@@ -1484,6 +1497,46 @@ fn sign_folder(dir: &Path, key: &SigningKey) -> Result<Option<Vec<u8>>, String> 
     Ok(Some(bytes))
 }
 
+/// Effective engine switch from the same scan that authorized the rows.
+fn on_now(
+    snap: &ScanSnapshot,
+    switches: &std::collections::BTreeMap<String, bool>,
+    expects_builtins: bool,
+    state_unreadable: bool,
+    id: &str,
+) -> bool {
+    if snap.state_unreadable || state_unreadable {
+        return false;
+    }
+    let builtin = snap.entries.iter().find(|e| e.item.id == id && e.item.builtin);
+
+    if id == crate::orchestration::switch::PLUGIN_ID {
+        if switches.get(id) != Some(&true) || snap.builtin_integrity_failed {
+            return false;
+        }
+        // A desktop installation must have a current, authentic account
+        // built-in. A withheld, cached, or user-supplied row is not one.
+        if expects_builtins || builtin.is_some() {
+            return snap.roots_ready.1
+                && builtin.is_some_and(|e| {
+                    e.item.scope.as_deref() == Some("account")
+                        && matches!(e.item.status, Status::On | Status::Off)
+                });
+        }
+        // A genuinely fileless headless or Cloud runtime can honor the
+        // explicit account switch without granting trust to a user plugin.
+        return true;
+    }
+
+    match builtin.or_else(|| snap.entries.iter().find(|e| e.item.id == id)) {
+        Some(e) if e.item.builtin && e.item.scope.is_some() && e.item.status != Status::Broken => {
+            switches.get(id).copied().unwrap_or(!e.item.default_off)
+        }
+        Some(e) => e.item.status == Status::On,
+        None => false,
+    }
+}
+
 /// On Windows, best-effort upgrade a legacy `.state.json` (written by an older
 /// build without `root_id`) by stamping a fresh cryptographic `root_id` through
 /// the verified pinned directory handle so the root transitions immediately
@@ -1661,6 +1714,10 @@ impl Plugins {
                 instance_id,
                 device_name: Mutex::new(crate::local_device_name(device_id)),
                 workspace: Mutex::new(None),
+                switches: Mutex::new(None),
+                on_watches: Mutex::new(HashMap::new()),
+                on_state_watches: Mutex::new(HashMap::new()),
+                switch_gate: Arc::new(Mutex::new(())),
                 directory: Mutex::new(None),
                 can_look_up: Arc::new(tokio::sync::Notify::new()),
                 #[cfg(test)]
@@ -1800,7 +1857,120 @@ impl Plugins {
     }
 
     pub fn set_workspace(&self, workspace: crate::WorkspaceHost) {
+        *lock(&self.inner.switches) = Some(workspace.watch_plugin_switches());
         *lock(&self.inner.workspace) = Some(workspace);
+        self.refresh_on_watches();
+    }
+
+    // ── Is it on? (for the engine's own Rust) ───────────────────────────────
+
+    /// Effective engine switch. Only a genuinely fileless engine may
+    /// follow the Orchestrators account flag without an authorized built-in.
+    pub fn is_on(&self, id: &str) -> bool {
+        let switches = self.account_switches();
+        let expects_builtins = self.expects_builtins();
+        let snap = lock(&self.inner.snapshot);
+        let state_unreadable = self.inner.state_unreadable.load(Ordering::SeqCst);
+        on_now(&snap, &switches, expects_builtins, state_unreadable, id)
+    }
+
+    fn expects_builtins(&self) -> bool {
+        self.inner.bundled_install.is_some() || lock(&self.inner.builtin_root).is_some()
+    }
+
+    /// [`Self::is_on`] for `id`, told every time it changes: a toggle in
+    /// Settings → Plugins here, or the account's switch landing from
+    /// another device.
+    pub fn watch(&self, id: &str) -> watch::Receiver<bool> {
+        let rx = {
+            let mut watches = lock(&self.inner.on_watches);
+            match watches.get(id) {
+                Some(tx) => tx.subscribe(),
+                None => {
+                    let (tx, rx) = watch::channel(false);
+                    watches.insert(id.to_owned(), tx);
+                    rx
+                }
+            }
+        };
+        // (Settled after it's registered, so a change meanwhile isn't missed.)
+        self.refresh_on_watches();
+        rx
+    }
+
+    /// [`Self::watch`] with a monotonic `disable_gen` that bumps on every
+    /// `true -> false` transition, so readers never miss a disable across a
+    /// quick disable/re-enable cycle.
+    pub fn watch_state(&self, id: &str) -> watch::Receiver<(bool, u64)> {
+        let rx = {
+            let mut watches = lock(&self.inner.on_state_watches);
+            match watches.get(id) {
+                Some(tx) => tx.subscribe(),
+                None => {
+                    let (tx, rx) = watch::channel((false, 0));
+                    watches.insert(id.to_owned(), tx);
+                    rx
+                }
+            }
+        };
+        self.refresh_on_watches();
+        rx
+    }
+
+    /// Shared gate held during [`Self::refresh_on_watches`] watch publication.
+    pub(crate) fn switch_gate(&self) -> Arc<Mutex<()>> {
+        self.inner.switch_gate.clone()
+    }
+
+    /// The account's plugin switches as the registry holds them now.
+    fn account_switches(&self) -> std::collections::BTreeMap<String, bool> {
+        lock(&self.inner.switches)
+            .as_ref()
+            .map(|rx| rx.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    /// Tell every [`Self::watch`] and [`Self::watch_state`] what it reads now;
+    /// forget those no one watches any more.
+    fn refresh_on_watches(&self) {
+        let watches: Vec<(String, watch::Sender<bool>)> = {
+            let mut watches = lock(&self.inner.on_watches);
+            watches.retain(|_, tx| !tx.is_closed());
+            watches.iter().map(|(id, tx)| (id.clone(), tx.clone())).collect()
+        };
+        let state_watches: Vec<(String, watch::Sender<(bool, u64)>)> = {
+            let mut watches = lock(&self.inner.on_state_watches);
+            watches.retain(|_, tx| !tx.is_closed());
+            watches.iter().map(|(id, tx)| (id.clone(), tx.clone())).collect()
+        };
+        if watches.is_empty() && state_watches.is_empty() {
+            return;
+        }
+        let switches = self.account_switches();
+        let expects_builtins = self.expects_builtins();
+        let snap = lock(&self.inner.snapshot);
+        let _switch_gate = lock(&self.inner.switch_gate);
+        let state_unreadable = self.inner.state_unreadable.load(Ordering::SeqCst);
+        // Update `state_watches` BEFORE `watches` so any caller waking on
+        // `watch()` immediately observes the matching `is_on()` / `disable_gen`
+        // state on `OrchestrationSwitch::state_rx`.
+        for (id, tx) in state_watches {
+            let on = on_now(&snap, &switches, expects_builtins, state_unreadable, &id);
+            tx.send_if_modified(|state| {
+                if state.0 == on {
+                    return false;
+                }
+                if state.0 && !on {
+                    state.1 = state.1.saturating_add(1);
+                }
+                state.0 = on;
+                true
+            });
+        }
+        for (id, tx) in watches {
+            let on = on_now(&snap, &switches, expects_builtins, state_unreadable, &id);
+            tx.send_if_modified(|was| std::mem::replace(was, on) != on);
+        }
     }
 
     pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
@@ -1958,6 +2128,20 @@ impl Plugins {
             }
         });
         lock(&self.inner.tasks).extend([worker, setup, renew, new_keys]);
+        // The account's switches, changed here or landing from another
+        // device: watchers told at once, and the list (and services) follow.
+        if let Some(mut switches) = lock(&self.inner.switches).clone() {
+            let weak = Arc::downgrade(&self.inner);
+            let follow = runtime.spawn(async move {
+                while switches.changed().await.is_ok() {
+                    let Some(inner) = weak.upgrade() else { return };
+                    let plugins = Plugins { inner };
+                    plugins.refresh_on_watches();
+                    plugins.kick(Kick::Rescan);
+                }
+            });
+            lock(&self.inner.tasks).push(follow);
+        }
         self.spawn_update_checks();
     }
 
@@ -3132,7 +3316,7 @@ impl Plugins {
             }
         };
 
-        let builtin_off_for = |id: &str, _entries: &[Entry]| -> bool {
+        let builtin_off_for = |id: &str| -> bool {
             if state_unreadable {
                 return true;
             }
@@ -3144,6 +3328,22 @@ impl Plugins {
                         .decisions
                         .get(id)
                         .is_some_and(|d| d.off && d.author_key.is_none())
+            }
+        };
+        // The account's switch, when its manifest makes it the account's
+        // (this device's choice then counts for nothing); otherwise this
+        // device's.
+        let account_switches = self.account_switches();
+        let builtin_chosen = |inspected: &scan::Inspected| -> Option<bool> {
+            let id = inspected.folder.as_str();
+            if scan::builtin_switch(inspected).account {
+                account_switches.get(id).copied()
+            } else if builtin_off_for(id) {
+                Some(false)
+            } else if state.builtin_on.contains(id) {
+                Some(true)
+            } else {
+                None
             }
         };
 
@@ -3178,8 +3378,8 @@ impl Plugins {
                     }) {
                         let id = prior.inspected.folder.clone();
                         reserved_builtin_ids.insert(id.clone());
-                        let off = builtin_off_for(&id, entries);
-                        let rebuilt = scan::builtin_entry(prior.inspected.clone(), off);
+                        let chosen = builtin_chosen(&prior.inspected);
+                        let rebuilt = scan::builtin_entry(prior.inspected.clone(), chosen);
                         preserved.insert((rebuilt.item.id.clone(), true));
                         entries.push(rebuilt);
                     }
@@ -3254,8 +3454,8 @@ impl Plugins {
                         for inspected in staged_builtins {
                             let id = inspected.folder.clone();
                             authoritative_ids.insert(id.clone());
-                            let off = builtin_off_for(&id, &entries);
-                            entries.push(scan::builtin_entry(inspected, off));
+                            let chosen = builtin_chosen(&inspected);
+                            entries.push(scan::builtin_entry(inspected, chosen));
                         }
                         reserved_builtin_ids = authoritative_ids.clone();
                         *lock(&self.inner.reserved_builtin_ids) = authoritative_ids;
@@ -4312,6 +4512,7 @@ impl Plugins {
             }
             if let Some(builtins) = builtin_present {
                 state.builtin_off.retain(|id| builtins.contains(id));
+                state.builtin_on.retain(|id| builtins.contains(id));
             }
             if let Some(users) = user_present.as_ref() {
                 let state = &mut *state;
@@ -4511,6 +4712,7 @@ impl Plugins {
             self.schedule_transient_retry();
             return;
         };
+        self.refresh_on_watches();
         self.publish_tools();
         self.sync_services();
         self.spawn_lookups(outcome.owed);
@@ -5627,6 +5829,23 @@ impl Plugins {
                 let entry = self
                     .entry(&p.id)
                     .ok_or_else(|| failed(format!("There's no plugin {}", p.id)))?;
+                if entry.item.builtin && entry.item.scope.is_some() {
+                    let workspace = lock(&self.inner.workspace).clone();
+                    let Some(workspace) = workspace else {
+                        return Err(failed("Couldn't save it for your account"));
+                    };
+                    if workspace.is_cloud() {
+                        return Err(failed(format!(
+                            "{} is turned on or off for your whole account, from one of your devices",
+                            entry.item.name
+                        )));
+                    }
+                    workspace
+                        .set_plugin_switch(&p.id, !p.off)
+                        .map_err(|_| failed("Couldn't save it for your account"))?;
+                    self.rescan().await;
+                    return self.item(&p.id);
+                }
                 // Zeron's own: on or off is kept apart from user-plugin grants.
                 if entry.item.builtin {
                     #[cfg(test)]
@@ -5647,8 +5866,10 @@ impl Plugins {
                         }
                         if p.off {
                             state.builtin_off.insert(p.id.clone());
+                            state.builtin_on.remove(&p.id);
                         } else {
                             state.builtin_off.remove(&p.id);
+                            state.builtin_on.insert(p.id.clone());
                         }
                         if !state.builtin_off_migrated {
                             let no_user_folder = match snapshot::PinnedRoot::open_existing(
