@@ -1228,14 +1228,21 @@ async fn plugins_orchestrators_withheld_package_and_state_disable_the_engine_swi
     plugins.rescan().await;
     assert_eq!(*watched.borrow(), (true, 1));
 
-    let state_file = plugins.plugins_dir().join(status::STATE_FILE);
-    let prior = State::load(plugins.plugins_dir());
-    std::fs::write(&state_file, "{").unwrap();
+    // State is authoritative in memory for an unchanged pinned root. Swap in
+    // a distinct unreadable root to exercise the real withholding path.
+    let state_root = plugins.plugins_dir();
+    let saved_root = f.data.join("plugins-saved-state");
+    let unreadable_root = f.data.join("plugins-unreadable-state");
+    std::fs::create_dir_all(&unreadable_root).unwrap();
+    std::fs::write(unreadable_root.join(status::STATE_FILE), "{").unwrap();
+    std::fs::rename(state_root, &saved_root).unwrap();
+    std::fs::rename(&unreadable_root, state_root).unwrap();
     plugins.rescan().await;
     assert_eq!(plugins.list_value()["roots"]["state_unreadable"], true);
     assert!(!plugins.is_on(id));
     assert_eq!(*watched.borrow(), (false, 2));
-    prior.save(plugins.plugins_dir()).unwrap();
+    std::fs::rename(state_root, &unreadable_root).unwrap();
+    std::fs::rename(&saved_root, state_root).unwrap();
     plugins.rescan().await;
     assert_eq!(*watched.borrow(), (true, 2));
 
