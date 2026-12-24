@@ -1,0 +1,14 @@
+name: Orchestrators Windows preview
+on:
+  push:
+    branches: [scout/orchestrators-1474-preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/zgx-build.yml
+    with:
+      version: "0.3.28-beta.1474"
+      platforms: windows
+      windows-feed: https://github.com/suryavamsi6/zeron/releases/latest/download
