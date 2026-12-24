@@ -1,0 +1,35 @@
+name: Orchestrators integrated engine verification
+on:
+  push:
+    branches: [scout/orchestrators-1474-engine-verify]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  LUAU_CXXFLAGS: -DNDEBUG
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify production source is unchanged from Windows build
+        run: |
+          git merge-base --is-ancestor a7276f2c7eecb9e517119ce0fa0b959b9590f02e HEAD
+          test "$(git diff --name-only a7276f2c7eecb9e517119ce0fa0b959b9590f02e HEAD -- ':!.github/workflows/scout-orchestrators-engine-verify.yml')" = 'crates/engine/src/plugins/tests.rs'
+      - uses: ./.github/actions/linux-ci
+        with:
+          rust-cache: core
+          apt-cache: core
+          apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
+      - name: Engine security and Orchestrators tests
+        run: |
+          cargo test --locked -p zeron-engine --lib plugins_orchestrators_
+          cargo test --locked -p zeron-engine --lib orchestration::
+          cargo test --locked -p zeron-engine --lib brain_model::
+          cargo test --locked -p zeron-engine --lib same_harness_then_cross_harness_switch_preserves_original_from_config
+          cargo test --locked -p zeron-engine --lib set_chat_config_if_preserves_newer_config_edits
