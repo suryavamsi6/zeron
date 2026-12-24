@@ -1352,8 +1352,10 @@ mod frames_stream_tests {
             harness: zeron_proto::HarnessId::Codex,
             model: None,
             reasoning: None,
+            unrecognized_reasoning: None,
             model_options: Default::default(),
             sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            unrecognized_sandbox: None,
             access: Default::default(),
             plan: false,
         };
@@ -1470,8 +1472,10 @@ mod frames_stream_tests {
             harness: zeron_proto::HarnessId::Codex,
             model: None,
             reasoning: None,
+            unrecognized_reasoning: None,
             model_options: Default::default(),
             sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            unrecognized_sandbox: None,
             access: Default::default(),
             plan: false,
         };
@@ -1565,8 +1569,10 @@ mod frames_stream_tests {
             harness: zeron_proto::HarnessId::Codex,
             model: None,
             reasoning: None,
+            unrecognized_reasoning: None,
             model_options: Default::default(),
             sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            unrecognized_sandbox: None,
             access: Default::default(),
             plan: false,
         };
@@ -1720,8 +1726,10 @@ mod frames_stream_tests {
                 harness: zeron_proto::HarnessId::Codex,
                 model: None,
                 reasoning: None,
+                unrecognized_reasoning: None,
                 model_options: Default::default(),
                 sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                unrecognized_sandbox: None,
                 access: zeron_proto::AccessMode::FullAccess,
                 plan: false,
             };

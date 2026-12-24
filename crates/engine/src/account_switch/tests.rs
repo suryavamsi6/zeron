@@ -393,8 +393,10 @@ async fn set_chat_config_if_preserves_newer_config_edits() {
         harness: HarnessId::ClaudeCode,
         model: Some("claude-sonnet".into()),
         reasoning: None,
+        unrecognized_reasoning: None,
         model_options: Default::default(),
         sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+        unrecognized_sandbox: None,
         access: Default::default(),
         plan: false,
     };

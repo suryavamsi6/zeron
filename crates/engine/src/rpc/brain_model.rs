@@ -42,8 +42,10 @@ impl EngineRpc {
             harness: self.doc_host.default_harness(),
             model: None,
             reasoning: None,
+            unrecognized_reasoning: None,
             model_options: Default::default(),
             sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            unrecognized_sandbox: None,
             access: Default::default(),
             plan: false,
         });
@@ -55,6 +57,7 @@ impl EngineRpc {
             // Another agent's model and options don't carry over.
             config.model = None;
             config.reasoning = None;
+            config.unrecognized_reasoning = None;
             config.model_options = Default::default();
         }
         let harness = self
@@ -93,6 +96,7 @@ impl EngineRpc {
         }
         if let Some(level) = pick.reasoning {
             config.reasoning = Some(level);
+            config.unrecognized_reasoning = None;
         }
         if let Some(options) = &pick.model_options {
             config.model_options = options.clone();
