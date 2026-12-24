@@ -1,0 +1,106 @@
+name: Orchestrators integrated Windows build
+on:
+  push:
+    branches: [scout/orchestrators-1474-integration-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: orchestrators-integration-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  LUAU_CXXFLAGS: -DNDEBUG
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify both upstream parents
+        run: |
+          git merge-base --is-ancestor 1b961e6398c3ed952794c395682431f7bb188429 HEAD
+          git merge-base --is-ancestor 1faabd8aff622887b5290cbd4b325d8e12e3b3b3 HEAD
+          test "$(grep -m1 '^version' Cargo.toml)" = 'version = "0.3.39"'
+          grep -q '09144063fa556483ee681b65a718fa723e00abaa' apps/zgx/Cargo.toml
+      - uses: ./.github/actions/linux-ci
+        with:
+          rust-cache: core
+          apt-cache: core
+          apt-packages: libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config cmake
+      - name: Engine Orchestrators security and account switch tests
+        run: |
+          cargo test --locked -p zeron-engine --lib plugins_orchestrators_
+          cargo test --locked -p zeron-engine --lib orchestration::
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: System packages
+        run: >-
+          bash scripts/ci/apt-install.sh
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev
+          libx11-xcb-dev libfontconfig1-dev libfreetype-dev libasound2-dev libvulkan-dev
+          pkg-config cmake libwebkit2gtk-4.1-dev libjson-glib-dev mesa-vulkan-drivers mold
+      - name: Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: orchestrators-integration
+          workspaces: apps/zgx -> target
+      - name: Typecheck and test static built-in activation
+        working-directory: apps/zgx
+        run: |
+          cargo test --locked --bin zeron-zgx plugins::bundled_tests::
+          cargo test --locked --bin zeron-zgx the_orchestrators_fixture_gates_its_static_app_ui
+          cargo test --locked --bin zeron-zgx zeron_v2_is_in_step_with_the_default
+          cargo test --locked --bin zeron-zgx every_op_the_scripts_send_is_the_persons
+          cargo test --locked --test orch_ui_symbols
+      - name: Fetch exact upstream ZGX CLI
+        run: bash scripts/ci/fetch-zgx-cli.sh
+      - name: Orchestrators and regression UI tests
+        env:
+          ZGX_TESTS: composer_in_place composer_place lanes_in_place working_line status_step status_unknown cloud_machine control_floating_composer control_capture_routes control_open plugins_on orch_turn_off orch_empty_control
+        run: scripts/ci/test-zgx.sh ui "$HOME/zgx-cli/bin/zgx"
+      - name: Built-in plugin fixture checks
+        env:
+          ZGX_PLUGINS: orchestrators
+          ZGX_TESTS: orchestrators_proof
+        run: scripts/ci/test-zgx.sh plugins "$HOME/zgx-cli/bin/zgx"
+  package:
+    uses: ./.github/workflows/zgx-build.yml
+    with:
+      version: "0.3.39-beta.1474"
+      platforms: windows
+      windows-feed: https://github.com/suryavamsi6/zeron/releases/latest/download
+  verify-package:
+    needs: package
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: zgx-windows-X64
+          path: dist
+      - name: Verify packaged built-in and static module
+        shell: pwsh
+        run: |
+          $base = "zeron-0.3.39-beta.1474-windows-x86_64"
+          if (!(Test-Path "dist/$base-setup.exe")) { throw "installer missing" }
+          Expand-Archive "dist/$base.zip" -DestinationPath extracted
+          $files = "extracted/beta/0.3.39-beta.1474"
+          $plugin = Get-Content "$files/plugins-builtin/orchestrators/zeron-plugin.json" -Raw | ConvertFrom-Json
+          if ($plugin.id -ne "orchestrators" -or $plugin.switch.default -ne "off" -or $plugin.switch.scope -ne "account") { throw "unexpected manifest" }
+          foreach ($p in @("ui/builtin/orchestrators.luau","ui/builtin/orchestrators_proof.luau","ui/screens/control/page.luau","plugins-builtin/orchestrators/init.luau","engine/zeron.exe")) {
+            if (!(Test-Path "$files/$p")) { throw "missing $p" }
+          }
+          if (Test-Path "$files/plugins-builtin/orchestrators/overrides.luau") { throw "obsolete override shipped" }
+          Get-FileHash "dist/$base-setup.exe" -Algorithm SHA256
